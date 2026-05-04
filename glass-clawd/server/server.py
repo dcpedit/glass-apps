@@ -52,6 +52,16 @@ MAX_TOKENS = 1024
 # Conversation history (single-session, in-memory)
 conversation = []
 
+# Voice/text commands that wipe conversation context
+CLEAR_PHRASES = {"new session", "clear context"}
+CLEAR_REPLY = "New session started. Context cleared."
+
+
+def is_clear_command(text):
+    """True if the user's message is a session-reset command (lenient match)."""
+    cleaned = re.sub(r"[^\w\s]", "", text).strip().lower()
+    return cleaned in CLEAR_PHRASES
+
 # Whisper model (loaded on startup)
 whisper_model = None
 
@@ -68,10 +78,28 @@ def call_claude(user_text):
 
     conversation.append({"role": "user", "content": user_text})
 
+    # Build API messages: mark the latest user message with cache_control so the
+    # prefix [all prior turns + this user msg] is cached. The next turn's request
+    # will hit that cached prefix (5-min TTL by default).
+    api_messages = []
+    last_idx = len(conversation) - 1
+    for i, msg in enumerate(conversation):
+        if i == last_idx:
+            api_messages.append({
+                "role": msg["role"],
+                "content": [{
+                    "type": "text",
+                    "text": msg["content"],
+                    "cache_control": {"type": "ephemeral"},
+                }],
+            })
+        else:
+            api_messages.append(msg)
+
     payload = json.dumps({
         "model": CLAUDE_MODEL,
         "max_tokens": MAX_TOKENS,
-        "messages": conversation,
+        "messages": api_messages,
     }).encode()
 
     req = Request(API_URL, data=payload, method="POST")
@@ -86,6 +114,13 @@ def call_claude(user_text):
             for block in data.get("content", []):
                 if block.get("type") == "text":
                     assistant_text += block["text"]
+            usage = data.get("usage", {})
+            print(
+                f"Tokens: in={usage.get('input_tokens', 0)} "
+                f"out={usage.get('output_tokens', 0)} "
+                f"cache_write={usage.get('cache_creation_input_tokens', 0)} "
+                f"cache_read={usage.get('cache_read_input_tokens', 0)}"
+            )
             conversation.append({"role": "assistant", "content": assistant_text})
             return assistant_text
     except HTTPError as e:
@@ -128,6 +163,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if not user_text:
             self.send_json(400, {"error": "Empty message"})
+            return
+
+        if is_clear_command(user_text):
+            conversation.clear()
+            self.send_json(200, {"cleared": True, "reply": CLEAR_REPLY})
             return
 
         try:
@@ -194,6 +234,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         print(f"Transcribed: {transcription}")
+
+        if is_clear_command(transcription):
+            conversation.clear()
+            self.send_json(200, {
+                "cleared": True,
+                "transcription": transcription,
+                "reply": CLEAR_REPLY,
+            })
+            return
 
         try:
             reply = call_claude(transcription)

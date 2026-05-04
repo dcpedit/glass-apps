@@ -43,7 +43,7 @@ import java.net.URL;
 public class MainActivity extends Activity {
 
     private static final String TAG = "GlassClawd";
-    private static final String SERVER_URL = "http://192.168.0.196:8080";
+    private static final String SERVER_URL = "http://10.0.0.73:8080";
 
     // Audio recording parameters (optimal for Whisper)
     private static final int SAMPLE_RATE = 16000;
@@ -63,8 +63,18 @@ public class MainActivity extends Activity {
     // Touchpad gesture tracking
     private float touchDownX;
     private float touchDownY;
+    private float lastMoveX;
     private long touchDownTime;
+    private long lastMoveTime;
+    private float velocity; // px/ms, smoothed via EMA
     private boolean touchTracking = false;
+    private boolean isSwiping = false;
+    private Runnable momentumRunnable;
+    private static final float SWIPE_THRESHOLD = 30f;
+    private static final float SCROLL_MULTIPLIER = 2f;
+    private static final long MOMENTUM_INTERVAL_MS = 16; // ~60fps
+    private static final float FRICTION = 0.92f;        // velocity multiplier per tick
+    private static final float MIN_VELOCITY = 0.05f;    // px/ms — below this, stop
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -89,15 +99,6 @@ public class MainActivity extends Activity {
 
         webView.loadUrl(SERVER_URL + "/");
         Log.d(TAG, "onCreate complete");
-
-        // Auto-start recording after the page loads
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                Log.d(TAG, "Page loaded, auto-starting recording");
-                startRecording();
-            }
-        });
     }
 
     private void setupWebView() {
@@ -146,14 +147,14 @@ public class MainActivity extends Activity {
         if (checkCallingOrSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             Log.e(TAG, "RECORD_AUDIO permission not granted");
-            showVoiceStatus("No mic permission");
+            showVoiceStatus("NO MIC");
             return;
         }
 
         int bufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT);
         if (bufferSize == AudioRecord.ERROR_BAD_VALUE || bufferSize == AudioRecord.ERROR) {
             Log.e(TAG, "Invalid buffer size: " + bufferSize);
-            showVoiceStatus("Mic error");
+            showVoiceStatus("ERR");
             return;
         }
 
@@ -163,7 +164,7 @@ public class MainActivity extends Activity {
                     SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT, bufferSize);
         } catch (IllegalArgumentException e) {
             Log.e(TAG, "Failed to create AudioRecord", e);
-            showVoiceStatus("Mic error");
+            showVoiceStatus("ERR");
             return;
         }
 
@@ -171,13 +172,13 @@ public class MainActivity extends Activity {
             Log.e(TAG, "AudioRecord not initialized");
             audioRecord.release();
             audioRecord = null;
-            showVoiceStatus("Mic error");
+            showVoiceStatus("ERR");
             return;
         }
 
         pcmBuffer = new ByteArrayOutputStream();
         isRecording = true;
-        showVoiceStatus("Recording...");
+        showVoiceStatus("REC");
         setVoiceStatusColor(true);
 
         audioRecord.startRecording();
@@ -244,19 +245,18 @@ public class MainActivity extends Activity {
         if (pcmData.length < 1600) {
             // Less than 0.05s of audio, ignore
             Log.d(TAG, "Recording too short, ignoring");
-            showVoiceStatus("Too short");
+            showVoiceStatus("SHORT");
             webView.postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     hideVoiceStatus();
-                    startRecording();
                 }
             }, 1000);
             return;
         }
 
         Log.d(TAG, "Recording stopped, " + pcmData.length + " bytes PCM");
-        showVoiceStatus("Sending...");
+        showVoiceStatus("SEND");
         setVoiceStatusColor(false);
 
         // Build WAV and send on background thread
@@ -356,12 +356,11 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    showVoiceStatus("Network error");
+                    showVoiceStatus("NET");
                     webView.postDelayed(new Runnable() {
                         @Override
                         public void run() {
                             hideVoiceStatus();
-                            startRecording();
                         }
                     }, 2000);
                 }
@@ -378,15 +377,15 @@ public class MainActivity extends Activity {
             String transcription = extractJsonString(responseBody, "transcription");
             String reply = extractJsonString(responseBody, "reply");
             String error = extractJsonString(responseBody, "error");
+            boolean cleared = extractJsonBool(responseBody, "cleared");
 
             if (error != null && !error.isEmpty()) {
                 Log.e(TAG, "Server error: " + error);
-                showVoiceStatus("Error");
+                showVoiceStatus("ERR");
                 webView.postDelayed(new Runnable() {
                     @Override
                     public void run() {
                         hideVoiceStatus();
-                        startRecording();
                     }
                 }, 2000);
                 return;
@@ -394,12 +393,11 @@ public class MainActivity extends Activity {
 
             if (transcription == null || transcription.isEmpty()) {
                 Log.d(TAG, "Empty transcription");
-                showVoiceStatus("No speech");
+                showVoiceStatus("?");
                 webView.postDelayed(new Runnable() {
                     @Override
                     public void run() {
                         hideVoiceStatus();
-                        startRecording();
                     }
                 }, 1500);
                 return;
@@ -409,28 +407,28 @@ public class MainActivity extends Activity {
             String escapedTranscription = escapeJs(transcription);
             String escapedReply = escapeJs(reply != null ? reply : "");
 
-            String js = "(function() {"
-                    + "addMessage('user', '" + escapedTranscription + "');"
-                    + "if ('" + escapedReply + "') {"
-                    + "  addMessage('assistant', '" + escapedReply + "');"
-                    + "}"
-                    + "})()";
+            String js;
+            if (cleared) {
+                // Wipe the chat display to reflect the new session
+                js = "(function() {"
+                        + "document.getElementById('chat').innerHTML = '';"
+                        + "addMessage('assistant', '" + escapedReply + "');"
+                        + "})()";
+            } else {
+                js = "(function() {"
+                        + "addMessage('user', '" + escapedTranscription + "');"
+                        + "if ('" + escapedReply + "') {"
+                        + "  addMessage('assistant', '" + escapedReply + "');"
+                        + "}"
+                        + "})()";
+            }
             webView.evaluateJavascript(js, null);
 
             hideVoiceStatus();
 
-            // Re-start recording after a brief pause
-            webView.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    startRecording();
-                }
-            }, 2000);
-
         } catch (Exception e) {
             Log.e(TAG, "Error parsing voice response", e);
             hideVoiceStatus();
-            startRecording();
         }
     }
 
@@ -463,6 +461,17 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
+    private boolean extractJsonBool(String json, String key) {
+        String search = "\"" + key + "\"";
+        int idx = json.indexOf(search);
+        if (idx < 0) return false;
+        idx = json.indexOf(":", idx + search.length());
+        if (idx < 0) return false;
+        int start = idx + 1;
+        while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
+        return json.regionMatches(start, "true", 0, 4);
+    }
+
     private String escapeJs(String text) {
         return text.replace("\\", "\\\\")
                    .replace("'", "\\'")
@@ -477,35 +486,56 @@ public class MainActivity extends Activity {
 
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                cancelMomentum();
                 touchDownX = event.getX();
                 touchDownY = event.getY();
+                lastMoveX = touchDownX;
                 touchDownTime = event.getEventTime();
+                lastMoveTime = touchDownTime;
+                velocity = 0f;
                 touchTracking = true;
-                Log.d(TAG, "Touch DOWN at " + touchDownX + "," + touchDownY);
+                isSwiping = false;
+                break;
+
+            case MotionEvent.ACTION_MOVE:
+                if (!touchTracking) break;
+                float curX = event.getX();
+
+                // Commit to swipe once horizontal movement crosses threshold
+                if (!isSwiping && Math.abs(curX - touchDownX) > SWIPE_THRESHOLD) {
+                    isSwiping = true;
+                }
+
+                if (isSwiping) {
+                    float deltaX = curX - lastMoveX;
+                    long now = event.getEventTime();
+                    long dt = now - lastMoveTime;
+                    if (dt > 0) {
+                        // Exponential moving average smooths jitter
+                        float instantV = deltaX / dt;
+                        velocity = velocity * 0.5f + instantV * 0.5f;
+                    }
+                    lastMoveTime = now;
+
+                    if (Math.abs(deltaX) >= 1f) {
+                        int scrollAmount = (int) (deltaX * SCROLL_MULTIPLIER);
+                        webView.evaluateJavascript(
+                                "document.getElementById('chat').scrollTop += " + scrollAmount + ";",
+                                null);
+                    }
+                }
+                lastMoveX = curX;
                 break;
 
             case MotionEvent.ACTION_UP:
                 if (!touchTracking) break;
                 touchTracking = false;
 
-                float dx = event.getX() - touchDownX;
-                float dy = event.getY() - touchDownY;
-                long duration = event.getEventTime() - touchDownTime;
-
-                Log.d(TAG, "Touch UP dx=" + dx + " dy=" + dy + " dur=" + duration);
-
-                // Vertical swipe: scroll chat
-                if (Math.abs(dy) > 50 && Math.abs(dy) > Math.abs(dx)) {
-                    int scrollAmount = (int) (dy * 2);
-                    Log.d(TAG, "Gesture: scroll " + (dy > 0 ? "down" : "up"));
-                    webView.scrollBy(0, scrollAmount);
-                    break;
-                }
-
-                // Swipe left/right: scroll horizontal
-                if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
-                    Log.d(TAG, "Gesture: swipe horizontal");
-                    webView.scrollBy(dx > 0 ? -100 : 100, 0);
+                if (isSwiping) {
+                    isSwiping = false;
+                    if (Math.abs(velocity) > MIN_VELOCITY) {
+                        startMomentum();
+                    }
                     break;
                 }
 
@@ -514,9 +544,44 @@ public class MainActivity extends Activity {
                 toggleRecording();
                 break;
 
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_CANCEL:
+                touchTracking = false;
+                isSwiping = false;
                 break;
         }
+    }
+
+    // --- Momentum scrolling ---
+
+    private void startMomentum() {
+        momentumRunnable = new Runnable() {
+            @Override
+            public void run() {
+                float scrollPx = velocity * MOMENTUM_INTERVAL_MS * SCROLL_MULTIPLIER;
+                int scrollAmount = (int) scrollPx;
+                if (scrollAmount != 0) {
+                    webView.evaluateJavascript(
+                            "document.getElementById('chat').scrollTop += " + scrollAmount + ";",
+                            null);
+                }
+                velocity *= FRICTION;
+                if (Math.abs(velocity) > MIN_VELOCITY) {
+                    webView.postDelayed(this, MOMENTUM_INTERVAL_MS);
+                } else {
+                    velocity = 0f;
+                    momentumRunnable = null;
+                }
+            }
+        };
+        webView.postDelayed(momentumRunnable, MOMENTUM_INTERVAL_MS);
+    }
+
+    private void cancelMomentum() {
+        if (momentumRunnable != null) {
+            webView.removeCallbacks(momentumRunnable);
+            momentumRunnable = null;
+        }
+        velocity = 0f;
     }
 
     // --- Key handling ---

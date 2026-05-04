@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=640, initial-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 <title>Glass Clawd</title>
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -148,7 +148,10 @@ function sendMessage(text) {
         sending = false;
         try {
             var data = JSON.parse(xhr.responseText);
-            if (xhr.status === 200 && data.reply) {
+            if (xhr.status === 200 && data.cleared) {
+                chatEl.innerHTML = '';
+                addMessage('assistant', data.reply || 'New session started.');
+            } else if (xhr.status === 200 && data.reply) {
                 addMessage('assistant', data.reply);
             } else {
                 addMessage('error', 'Error: ' + (data.error || 'Unknown error'));

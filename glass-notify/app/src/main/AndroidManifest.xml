@@ -16,6 +16,7 @@
 
         <activity
             android:name=".NotifyActivity"
+            android:launchMode="singleTop"
             android:screenOrientation="landscape"
             android:configChanges="orientation|keyboardHidden|screenSize">
             <intent-filter>

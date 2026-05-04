@@ -17,12 +17,12 @@
     <!-- Voice input indicator (bottom-right) -->
     <TextView
         android:id="@+id/voice_status"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:layout_gravity="bottom|right"
         android:layout_margin="8dp"
         android:background="@drawable/bg_voice_button"
-        android:padding="8dp"
+        android:gravity="center"
         android:text="MIC"
         android:textColor="#D97757"
         android:textSize="12sp"

@@ -58,7 +58,7 @@ public class NotificationForwardService extends Service {
                     location.getTime());
             byte[] bytes = data.toBytes();
             if (bytes.length > 0) {
-                sendBytes(bytes);
+                queue.offer(bytes);
             }
         }
 

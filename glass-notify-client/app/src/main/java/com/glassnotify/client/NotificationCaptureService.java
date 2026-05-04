@@ -35,12 +35,24 @@ public class NotificationCaptureService extends NotificationListenerService {
 
         CharSequence titleCs = extras.getCharSequence(Notification.EXTRA_TITLE);
         CharSequence textCs = extras.getCharSequence(Notification.EXTRA_TEXT);
+        CharSequence bigTextCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
 
-        // Skip if both empty
-        if (titleCs == null && textCs == null) return;
+        // Skip if all empty
+        if (titleCs == null && textCs == null && bigTextCs == null) return;
 
         String title = titleCs != null ? titleCs.toString() : "";
         String text = textCs != null ? textCs.toString() : "";
+        String bigText = bigTextCs != null ? bigTextCs.toString() : "";
+
+        // Combine: show text and bigText together when both exist and differ.
+        // If bigText already starts with text (e.g. Gmail's "subject\nbody"), use bigText alone.
+        if (!bigText.isEmpty() && !bigText.equals(text)) {
+            if (text.isEmpty() || bigText.startsWith(text + "\n")) {
+                text = bigText;
+            } else {
+                text = text + "\n\n" + bigText;
+            }
+        }
 
         // Get app label
         String appLabel;
