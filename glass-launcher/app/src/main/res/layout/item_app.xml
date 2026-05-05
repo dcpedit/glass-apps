@@ -18,11 +18,13 @@
         android:id="@+id/app_label"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="14dp"
         android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
         android:gravity="center"
+        android:letterSpacing="0.01"
         android:maxLines="2"
-        android:textColor="@android:color/white"
+        android:textColor="#F2FFFFFF"
         android:textSize="@dimen/app_label_size" />
 
 </LinearLayout>

@@ -1,12 +1,13 @@
 package com.example.glasslauncher;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.wifi.WifiInfo;
@@ -71,6 +72,8 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
     // end at unreadable speed.
     private static final int MAX_FLING_VELOCITY_PX = 6000;
     private static final int SNAP_DURATION_MS = 220;
+    // Cross-fade duration for selected/unselected card highlight.
+    private static final int HIGHLIGHT_FADE_MS = 140;
 
     private MomentumScrollView scrollView;
     private LinearLayout appContainer;
@@ -168,7 +171,7 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
     private void updateStatus() {
         dateTimeText.setText(dateTimeFormat.format(new Date()));
 
-        // WiFi status
+        // WiFi status \u2014 signal as filled/empty dots, e.g. "Home \u25cf\u25cf\u25cf\u25cb"
         WifiManager wifiManager = (WifiManager) getSystemService(WIFI_SERVICE);
         if (wifiManager != null && wifiManager.isWifiEnabled()) {
             WifiInfo wifiInfo = wifiManager.getConnectionInfo();
@@ -179,19 +182,16 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
                 }
                 int rssi = wifiInfo.getRssi();
                 int bars = WifiManager.calculateSignalLevel(rssi, 4);
-                String signal;
-                switch (bars) {
-                    case 0: signal = "\u2581"; break;
-                    case 1: signal = "\u2582"; break;
-                    case 2: signal = "\u2584"; break;
-                    default: signal = "\u2586"; break;
+                StringBuilder signal = new StringBuilder(4);
+                for (int i = 0; i < 4; i++) {
+                    signal.append(i <= bars ? '\u2022' : '\u00b7');
                 }
-                wifiText.setText(ssid + " " + signal);
+                wifiText.setText(ssid + "  " + signal);
             } else {
-                wifiText.setText("No WiFi");
+                wifiText.setText("No Wi-Fi");
             }
         } else {
-            wifiText.setText("WiFi off");
+            wifiText.setText("Wi-Fi off");
         }
 
         // Battery status
@@ -264,21 +264,52 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
             icon.setImageDrawable(app.getIcon());
             label.setText(app.getLabel());
 
+            applyLayeredBackground(card);
             card.setTag(i);
             appContainer.addView(card);
         }
     }
 
+    /** Stack the selected drawable on top of the unselected; animate its alpha. */
+    private void applyLayeredBackground(View card) {
+        Drawable unselected = getResources().getDrawable(R.drawable.bg_app_card).mutate();
+        Drawable selected = getResources().getDrawable(R.drawable.bg_app_card_selected).mutate();
+        selected.setAlpha(0);
+        LayerDrawable layered = new LayerDrawable(new Drawable[]{unselected, selected});
+        card.setBackground(layered);
+    }
+
     private void updateHighlight() {
         if (apps.isEmpty()) return;
         for (int i = 0; i < appContainer.getChildCount(); i++) {
-            View card = appContainer.getChildAt(i);
-            if (i == selectedIndex) {
-                card.setBackgroundColor(Color.parseColor("#4488CCFF"));
-            } else {
-                card.setBackgroundResource(R.drawable.bg_app_card);
-            }
+            animateCardHighlight(appContainer.getChildAt(i), i == selectedIndex);
         }
+    }
+
+    private void animateCardHighlight(final View card, boolean selected) {
+        Drawable bg = card.getBackground();
+        if (!(bg instanceof LayerDrawable)) return;
+        final Drawable selectedLayer = ((LayerDrawable) bg).getDrawable(1);
+        int currentAlpha = selectedLayer.getAlpha();
+        int targetAlpha = selected ? 255 : 0;
+        if (currentAlpha == targetAlpha) return;
+
+        Object prior = card.getTag(R.id.card_alpha_animator);
+        if (prior instanceof ValueAnimator) {
+            ((ValueAnimator) prior).cancel();
+        }
+
+        ValueAnimator anim = ValueAnimator.ofInt(currentAlpha, targetAlpha);
+        anim.setDuration(HIGHLIGHT_FADE_MS);
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator a) {
+                selectedLayer.setAlpha((int) a.getAnimatedValue());
+                card.invalidate();
+            }
+        });
+        card.setTag(R.id.card_alpha_animator, anim);
+        anim.start();
     }
 
     private void scrollToSelected(final boolean smooth) {
