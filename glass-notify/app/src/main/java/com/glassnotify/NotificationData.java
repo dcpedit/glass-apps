@@ -1,8 +1,5 @@
 package com.glassnotify;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-
 public class NotificationData {
     public final String app;
     public final String title;
@@ -16,19 +13,5 @@ public class NotificationData {
         this.text = text != null ? text : "";
         this.time = time;
         this.read = false;
-    }
-
-    public static NotificationData fromJson(String json) throws JSONException {
-        JSONObject obj = new JSONObject(json);
-        return new NotificationData(
-                obj.optString("app", ""),
-                obj.optString("title", ""),
-                obj.optString("text", ""),
-                obj.optLong("time", System.currentTimeMillis())
-        );
-    }
-
-    public boolean isHeartbeat() {
-        return app.isEmpty() && title.isEmpty() && text.isEmpty();
     }
 }

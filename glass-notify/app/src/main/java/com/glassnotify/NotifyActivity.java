@@ -34,7 +34,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-public class NotifyActivity extends Activity implements GlassServer.Listener {
+public class NotifyActivity extends Activity implements GlassHttpServer.Listener {
 
     private static final int MAX_HISTORY = 50;
     private static final long SCREEN_ON_DURATION_MS = 8000;
@@ -52,7 +52,7 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
     private static final String EXTRA_TEXT = "n_text";
     private static final String EXTRA_TIME = "n_time";
 
-    private GlassServer server;
+    private GlassHttpServer server;
     private MockGPS mockGPS;
     private PowerManager.WakeLock wakeLock;
     private Handler handler;
@@ -66,10 +66,6 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
     private View detailDivider;
     private TextView detailClose;
     private TextView textTime;
-    private View navigationView;
-    private TextView navInstruction;
-    private TextView navDistance;
-    private TextView navEta;
     private View clearView;
     private TextView clearMessage;
     private View confirmView;
@@ -81,7 +77,6 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
     private TextView statusConnection;
     private TextView statusExtras;
 
-    private boolean navigationActive = false;
     private final List<NotificationData> history = new ArrayList<>();
     private int currentIndex = 0;
     private boolean detailMode = false;
@@ -94,9 +89,11 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
     private float detailDownY;
     private long detailDownTime;
     private boolean detailDispatching = false;
-    private String clientAddress = null;
+    private long lastRequestTime = 0;
     private final SimpleDateFormat timeFormat =
             new SimpleDateFormat("h:mm a · MMM d", Locale.US);
+    private final SimpleDateFormat shortTimeFormat =
+            new SimpleDateFormat("h:mm a", Locale.US);
 
     private float touchStartX, touchStartY;
     private long touchStartTime;
@@ -124,10 +121,6 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
         detailClose = (TextView) findViewById(R.id.detail_close);
         detailClose.setSelected(true);
         textTime = (TextView) findViewById(R.id.text_time);
-        navigationView = findViewById(R.id.navigation_view);
-        navInstruction = (TextView) findViewById(R.id.nav_instruction);
-        navDistance = (TextView) findViewById(R.id.nav_distance);
-        navEta = (TextView) findViewById(R.id.nav_eta);
         clearView = findViewById(R.id.clear_view);
         clearMessage = (TextView) findViewById(R.id.clear_message);
         confirmView = findViewById(R.id.confirm_view);
@@ -147,7 +140,7 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
         mockGPS = new MockGPS(this);
         mockGPS.start();
 
-        server = new GlassServer(this);
+        server = new GlassHttpServer(this);
         server.start();
 
         startService(new Intent(this, TiltToWakeService.class));
@@ -261,54 +254,8 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
     }
 
     @Override
-    public void onNavigationReceived(final String instruction, final String distance, final String eta, long time) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                navigationActive = true;
-                navInstruction.setText(instruction);
-                navDistance.setText(distance);
-                navEta.setText(eta);
-                notificationView.setVisibility(View.GONE);
-                clearView.setVisibility(View.GONE);
-                statusView.setVisibility(View.GONE);
-                navigationView.setVisibility(View.VISIBLE);
-                // Wake screen and keep it on during navigation
-                handler.removeCallbacks(dimScreen);
-                if (!wakeLock.isHeld()) wakeLock.acquire();
-            }
-        });
-    }
-
-    @Override
-    public void onNavigationEnded() {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                navigationActive = false;
-                navigationView.setVisibility(View.GONE);
-                renderCurrent();
-                handler.removeCallbacks(dimScreen);
-                handler.postDelayed(dimScreen, SCREEN_ON_DURATION_MS);
-            }
-        });
-    }
-
-    @Override
-    public void onClientConnected(String address) {
-        clientAddress = address;
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                updateStatus();
-            }
-        });
-    }
-
-    @Override
-    public void onClientDisconnected() {
-        clientAddress = null;
-        gpsActive = false;
+    public void onRequestReceived(String address) {
+        lastRequestTime = System.currentTimeMillis();
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -556,20 +503,17 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
     private void wakeScreen() {
         handler.removeCallbacks(dimScreen);
         if (!wakeLock.isHeld()) wakeLock.acquire();
-        // During navigation, keep screen on indefinitely
-        if (!navigationActive) {
-            handler.postDelayed(dimScreen, SCREEN_ON_DURATION_MS);
-        }
+        handler.postDelayed(dimScreen, SCREEN_ON_DURATION_MS);
     }
 
     private void updateStatus() {
         String ip = getWifiIpAddress();
-        statusIp.setText(ip + ":9876");
-        if (clientAddress != null) {
-            statusConnection.setText("Connected: " + clientAddress);
+        statusIp.setText("http://" + ip + ":9876");
+        if (lastRequestTime > 0) {
+            statusConnection.setText("Last request: " + shortTimeFormat.format(new Date(lastRequestTime)));
             statusConnection.setTextColor(0xFF4CAF50);
         } else {
-            statusConnection.setText("Waiting for client...");
+            statusConnection.setText("Listening...");
             statusConnection.setTextColor(0xFFFFAB40);
         }
         StringBuilder extras = new StringBuilder();
@@ -636,8 +580,7 @@ public class NotifyActivity extends Activity implements GlassServer.Listener {
                     moveTaskToBack(true);
                     return true;
                 }
-                if (Math.abs(dx) > 100 && Math.abs(dx) > Math.abs(dy) * 1.5
-                        && !navigationActive) {
+                if (Math.abs(dx) > 100 && Math.abs(dx) > Math.abs(dy) * 1.5) {
                     stepHistory(dx < 0 ? +1 : -1);
                     return true;
                 }

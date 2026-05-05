@@ -26,25 +26,25 @@ import java.util.Locale;
 
 public class MainActivity extends Activity {
 
-    private static final String PREFS = "glass_notify_prefs";
-    private static final String KEY_HOST = "glass_host";
     private static final int MAX_LOG_LINES = 50;
 
     private EditText editHost;
+    private EditText editInterval;
     private Button btnToggle;
+    private Button btnTest;
     private TextView textStatus;
     private LinearLayout logList;
     private ScrollView logScroll;
 
-    private boolean serviceRunning = false;
     private int logCount = 0;
 
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            String status = intent.getStringExtra(NotificationForwardService.EXTRA_STATUS);
+            String status = intent.getStringExtra(GlassClient.EXTRA_STATUS);
             if (status != null) {
                 textStatus.setText(status);
+                addLog(status);
             }
         }
     };
@@ -55,24 +55,34 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
 
         editHost = (EditText) findViewById(R.id.edit_host);
+        editInterval = (EditText) findViewById(R.id.edit_interval);
         btnToggle = (Button) findViewById(R.id.btn_toggle);
+        btnTest = (Button) findViewById(R.id.btn_test);
         textStatus = (TextView) findViewById(R.id.text_status);
         logList = (LinearLayout) findViewById(R.id.log_list);
         logScroll = (ScrollView) findViewById(R.id.log_scroll);
 
-        // Restore saved host
-        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        String savedHost = prefs.getString(KEY_HOST, "");
-        editHost.setText(savedHost);
+        // Restore saved host, GPS interval, and GPS-active flag
+        SharedPreferences prefs = Prefs.get(this);
+        editHost.setText(prefs.getString(Prefs.KEY_HOST, ""));
+        editInterval.setText(String.valueOf(Prefs.gpsIntervalMinutes(this)));
+        applyActiveState(prefs.getBoolean(Prefs.KEY_GPS_ACTIVE, false));
 
         btnToggle.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (serviceRunning) {
-                    stopForwarding();
+                if (Prefs.isGpsActive(MainActivity.this)) {
+                    stopGps();
                 } else {
-                    startForwarding();
+                    startGps();
                 }
+            }
+        });
+
+        btnTest.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                sendTest();
             }
         });
 
@@ -94,7 +104,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        IntentFilter filter = new IntentFilter(NotificationForwardService.ACTION_STATUS);
+        IntentFilter filter = new IntentFilter(GlassClient.ACTION_STATUS);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -109,49 +119,73 @@ public class MainActivity extends Activity {
         unregisterReceiver(statusReceiver);
     }
 
-    private void startForwarding() {
-        if (!isNotificationAccessGranted()) {
-            textStatus.setText("Grant notification access first!");
-            openNotificationAccessSettings();
-            return;
-        }
-
+    private void startGps() {
         String host = editHost.getText().toString().trim();
         if (host.isEmpty()) {
             textStatus.setText("Enter Glass IP address");
             return;
         }
 
-        // Save host
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_HOST, host).apply();
+        int interval = parseIntervalOrDefault();
+        editInterval.setText(String.valueOf(interval));
 
-        Intent intent = new Intent(this, NotificationForwardService.class);
-        intent.putExtra(NotificationForwardService.EXTRA_HOST, host);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent);
-        } else {
-            startService(intent);
-        }
+        Prefs.get(this).edit()
+                .putString(Prefs.KEY_HOST, host)
+                .putInt(Prefs.KEY_GPS_INTERVAL_MIN, interval)
+                .putBoolean(Prefs.KEY_GPS_ACTIVE, true)
+                .apply();
 
-        serviceRunning = true;
-        btnToggle.setText("Stop");
-        editHost.setEnabled(false);
-        textStatus.setText("Starting...");
-        addLog("Service started, connecting to " + host);
+        LocationAlarmReceiver.schedule(this);
+        applyActiveState(true);
+        textStatus.setText("GPS forwarding every " + interval + " min");
+        addLog("GPS forwarding enabled (" + interval + " min, " + host + ")");
     }
 
-    private void stopForwarding() {
-        stopService(new Intent(this, NotificationForwardService.class));
-        serviceRunning = false;
-        btnToggle.setText("Start");
-        editHost.setEnabled(true);
-        textStatus.setText("Stopped");
-        addLog("Service stopped");
+    private void stopGps() {
+        Prefs.get(this).edit().putBoolean(Prefs.KEY_GPS_ACTIVE, false).apply();
+        LocationAlarmReceiver.cancel(this);
+        applyActiveState(false);
+        textStatus.setText("GPS forwarding stopped");
+        addLog("GPS forwarding disabled");
+    }
+
+    private void sendTest() {
+        String host = editHost.getText().toString().trim();
+        if (host.isEmpty()) {
+            textStatus.setText("Enter Glass IP address");
+            return;
+        }
+        // Persist host so the test reflects what the user just typed
+        Prefs.get(this).edit().putString(Prefs.KEY_HOST, host).apply();
+        addLog("Sending test to " + host);
+        GlassClient.postTest(this, host);
+    }
+
+    private void applyActiveState(boolean active) {
+        btnToggle.setText(active ? "Stop GPS" : "Start GPS");
+        editInterval.setEnabled(!active);
+    }
+
+    private int parseIntervalOrDefault() {
+        try {
+            int n = Integer.parseInt(editInterval.getText().toString().trim());
+            return Math.max(Prefs.MIN_INTERVAL_MIN, n);
+        } catch (NumberFormatException e) {
+            return Prefs.DEFAULT_INTERVAL_MIN;
+        }
     }
 
     private void checkNotificationAccess() {
         if (!isNotificationAccessGranted()) {
-            textStatus.setText("Notification access required - tap Start to grant");
+            textStatus.setText("Notification access required — tap status to grant");
+            textStatus.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openNotificationAccessSettings();
+                }
+            });
+        } else {
+            textStatus.setOnClickListener(null);
         }
     }
 
