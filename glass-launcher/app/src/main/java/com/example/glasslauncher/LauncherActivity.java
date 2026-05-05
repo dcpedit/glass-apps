@@ -22,7 +22,6 @@ import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -64,7 +63,16 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
     private static final String ACCESSIBILITY_SERVICE_ID =
             "com.example.glasslauncher/com.example.glasslauncher.service.ButtonRemapService";
 
-    private HorizontalScrollView scrollView;
+    // Touchpad-x to scroll-x scaling. Higher = faster scroll for the same
+    // finger travel.
+    private static final float DRAG_SCALE = 4.0f;
+    private static final float MIN_FLING_VELOCITY = 50f;
+    // Cap fling speed (px/sec, post-scale) so a hard flick doesn't fly off the
+    // end at unreadable speed.
+    private static final int MAX_FLING_VELOCITY_PX = 6000;
+    private static final int SNAP_DURATION_MS = 220;
+
+    private MomentumScrollView scrollView;
     private LinearLayout appContainer;
     private TextView emptyText;
     private TextView dateTimeText;
@@ -108,7 +116,7 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_launcher);
 
-        scrollView = (HorizontalScrollView) findViewById(R.id.scroll_view);
+        scrollView = (MomentumScrollView) findViewById(R.id.scroll_view);
         appContainer = (LinearLayout) findViewById(R.id.app_container);
         emptyText = (TextView) findViewById(R.id.empty_text);
         dateTimeText = (TextView) findViewById(R.id.date_time_text);
@@ -120,6 +128,12 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
         gestureActionMap = new GestureActionMap(this);
         gestureHandler = new GlassGestureHandler(this);
 
+        scrollView.setOnScrollListener(new MomentumScrollView.OnScrollListener() {
+            @Override
+            public void onScrollChanged(int x) {
+                updateSelectedFromScroll();
+            }
+        });
     }
 
     @Override
@@ -131,7 +145,8 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
             selectedIndex = 0;
         }
         populateAppCards();
-        highlightSelected();
+        updateHighlight();
+        scrollToSelected(false);
         handler.removeCallbacks(statusUpdateRunnable);
         statusUpdateRunnable.run();
 
@@ -254,9 +269,8 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
         }
     }
 
-    private void highlightSelected() {
+    private void updateHighlight() {
         if (apps.isEmpty()) return;
-
         for (int i = 0; i < appContainer.getChildCount(); i++) {
             View card = appContainer.getChildAt(i);
             if (i == selectedIndex) {
@@ -265,19 +279,52 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
                 card.setBackgroundResource(R.drawable.bg_app_card);
             }
         }
+    }
 
-        // Scroll to make the selected card visible
+    private void scrollToSelected(final boolean smooth) {
+        if (apps.isEmpty()) return;
         final View selected = appContainer.getChildAt(selectedIndex);
-        if (selected != null) {
-            scrollView.post(new Runnable() {
-                @Override
-                public void run() {
-                    int scrollX = selected.getLeft()
-                            - (scrollView.getWidth() / 2)
-                            + (selected.getWidth() / 2);
-                    scrollView.smoothScrollTo(Math.max(0, scrollX), 0);
+        if (selected == null) return;
+        scrollView.post(new Runnable() {
+            @Override
+            public void run() {
+                int target = centerScrollFor(selected);
+                if (smooth) {
+                    scrollView.smoothScrollToX(target, SNAP_DURATION_MS);
+                } else {
+                    scrollView.scrollTo(target, 0);
                 }
-            });
+            }
+        });
+    }
+
+    private int centerScrollFor(View card) {
+        int target = card.getLeft()
+                - (scrollView.getWidth() / 2)
+                + (card.getWidth() / 2);
+        target = Math.max(0, target);
+        int max = Math.max(0, appContainer.getWidth() - scrollView.getWidth());
+        return Math.min(target, max);
+    }
+
+    /** Update selectedIndex to the card whose center is closest to the viewport center. */
+    private void updateSelectedFromScroll() {
+        if (apps.isEmpty()) return;
+        int viewportCenter = scrollView.getScrollX() + scrollView.getWidth() / 2;
+        int closestIdx = 0;
+        int closestDist = Integer.MAX_VALUE;
+        for (int i = 0; i < appContainer.getChildCount(); i++) {
+            View card = appContainer.getChildAt(i);
+            int cardCenter = card.getLeft() + card.getWidth() / 2;
+            int dist = Math.abs(cardCenter - viewportCenter);
+            if (dist < closestDist) {
+                closestDist = dist;
+                closestIdx = i;
+            }
+        }
+        if (closestIdx != selectedIndex) {
+            selectedIndex = closestIdx;
+            updateHighlight();
         }
     }
 
@@ -285,6 +332,7 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
+        interceptDownForFlingStop(event);
         if (gestureHandler.onMotionEvent(event)) {
             return true;
         }
@@ -293,10 +341,18 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
+        interceptDownForFlingStop(event);
         if (gestureHandler.onMotionEvent(event)) {
             return true;
         }
         return super.dispatchTouchEvent(event);
+    }
+
+    /** Halt any in-flight fling the instant the user touches down. */
+    private void interceptDownForFlingStop(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            scrollView.stopFling();
+        }
     }
 
     @Override
@@ -349,15 +405,25 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
     }
 
     @Override
-    public void onSwipeRight() {
-        int action = gestureActionMap.getAction(GestureActionMap.GESTURE_SWIPE_RIGHT);
-        performAction(action);
+    public void onHorizontalDragStart() {
+        // Touch-down already stopped any animation; nothing to do here.
     }
 
     @Override
-    public void onSwipeLeft() {
-        int action = gestureActionMap.getAction(GestureActionMap.GESTURE_SWIPE_LEFT);
-        performAction(action);
+    public void onHorizontalDrag(float dx) {
+        scrollView.scrollBy(Math.round(dx * DRAG_SCALE), 0);
+    }
+
+    @Override
+    public void onHorizontalDragEnd(float velocityX) {
+        if (Math.abs(velocityX) > MIN_FLING_VELOCITY) {
+            int scaled = Math.round(velocityX * DRAG_SCALE);
+            if (scaled > MAX_FLING_VELOCITY_PX) scaled = MAX_FLING_VELOCITY_PX;
+            else if (scaled < -MAX_FLING_VELOCITY_PX) scaled = -MAX_FLING_VELOCITY_PX;
+            scrollView.startFling(scaled);
+        }
+        // No snap — selection follows whichever card is closest to the
+        // viewport center, updated continuously via the scroll listener.
     }
 
     @Override
@@ -403,14 +469,18 @@ public class LauncherActivity extends Activity implements GlassGestureHandler.Ge
 
     private void navigateNext() {
         if (apps.isEmpty()) return;
-        selectedIndex = (selectedIndex + 1) % apps.size();
-        highlightSelected();
+        if (selectedIndex >= apps.size() - 1) return;
+        selectedIndex++;
+        updateHighlight();
+        scrollToSelected(true);
     }
 
     private void navigatePrev() {
         if (apps.isEmpty()) return;
-        selectedIndex = (selectedIndex - 1 + apps.size()) % apps.size();
-        highlightSelected();
+        if (selectedIndex <= 0) return;
+        selectedIndex--;
+        updateHighlight();
+        scrollToSelected(true);
     }
 
     private void launchSelected() {
