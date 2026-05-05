@@ -1,0 +1,224 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+        <!-- Glass device -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Glass device"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Pair Glass once in Android Bluetooth settings, then pick it here. Notifications and location are forwarded over the saved link."
+            android:textSize="12sp"
+            android:textColor="#FF666666"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="6dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginBottom="6dp">
+
+            <TextView
+                android:id="@+id/text_device"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="No device selected"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btn_pick_device"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Choose..." />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="20dp">
+
+            <Button
+                android:id="@+id/btn_toggle_bridge"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Start link" />
+
+            <Button
+                android:id="@+id/btn_open_bt_settings"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="BT settings"
+                android:layout_marginLeft="6dp" />
+        </LinearLayout>
+
+        <!-- Inbound HTTP -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Inbound HTTP"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="The phone exposes the same /notify and /location HTTP endpoints (port 9876) as the original Glass server. Other apps on the LAN POST here and the bridge forwards over Bluetooth."
+            android:textSize="12sp"
+            android:textColor="#FF666666"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="6dp" />
+
+        <TextView
+            android:id="@+id/text_phone_ip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="http://?.?.?.?:9876"
+            android:textSize="14sp"
+            android:layout_marginBottom="20dp" />
+
+        <!-- GPS -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="GPS forwarding"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Sends the phone's last-known location to Glass on a timer. Glass republishes it as a mock GPS provider."
+            android:textSize="12sp"
+            android:textColor="#FF666666"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="6dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginBottom="4dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Every"
+                android:textSize="14sp" />
+
+            <EditText
+                android:id="@+id/edit_interval"
+                android:layout_width="64dp"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:singleLine="true"
+                android:gravity="center"
+                android:hint="60"
+                android:layout_marginLeft="6dp"
+                android:layout_marginRight="6dp" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="minutes"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btn_toggle_gps"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Start GPS" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#22808080"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="16dp" />
+
+        <!-- Test -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Connectivity test"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Queues a sample notification through the BT link. Use this to verify Glass is paired and reachable."
+            android:textSize="12sp"
+            android:textColor="#FF666666"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="6dp" />
+
+        <Button
+            android:id="@+id/btn_test"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Send Test Notification"
+            android:layout_marginBottom="20dp" />
+
+        <!-- Status -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Status"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/text_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Ready"
+            android:textSize="14sp"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="16dp" />
+
+        <!-- Log -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Activity log"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="4dp" />
+
+        <ScrollView
+            android:id="@+id/log_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="220dp"
+            android:background="#10808080"
+            android:padding="8dp">
+
+            <LinearLayout
+                android:id="@+id/log_list"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+
+    </LinearLayout>
+</ScrollView>

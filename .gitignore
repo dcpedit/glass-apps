@@ -17,6 +17,9 @@ local.properties
 .DS_Store
 Thumbs.db
 
+# Claude Code local state
+.claude/
+
 # Python
 __pycache__/
 *.pyc

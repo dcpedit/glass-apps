@@ -5,10 +5,9 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.bluetooth.BluetoothAdapter;
 import android.content.Context;
 import android.content.Intent;
-import android.net.wifi.WifiInfo;
-import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -34,7 +33,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-public class NotifyActivity extends Activity implements GlassHttpServer.Listener {
+public class NotifyActivity extends Activity implements GlassBtServer.Listener {
 
     private static final int MAX_HISTORY = 50;
     private static final long SCREEN_ON_DURATION_MS = 8000;
@@ -52,7 +51,7 @@ public class NotifyActivity extends Activity implements GlassHttpServer.Listener
     private static final String EXTRA_TEXT = "n_text";
     private static final String EXTRA_TIME = "n_time";
 
-    private GlassHttpServer server;
+    private GlassBtServer server;
     private MockGPS mockGPS;
     private PowerManager.WakeLock wakeLock;
     private Handler handler;
@@ -76,6 +75,7 @@ public class NotifyActivity extends Activity implements GlassHttpServer.Listener
     private TextView statusIp;
     private TextView statusConnection;
     private TextView statusExtras;
+    private String connectedPeer;
 
     private final List<NotificationData> history = new ArrayList<>();
     private int currentIndex = 0;
@@ -140,7 +140,7 @@ public class NotifyActivity extends Activity implements GlassHttpServer.Listener
         mockGPS = new MockGPS(this);
         mockGPS.start();
 
-        server = new GlassHttpServer(this);
+        server = new GlassBtServer(this);
         server.start();
 
         startService(new Intent(this, TiltToWakeService.class));
@@ -254,8 +254,9 @@ public class NotifyActivity extends Activity implements GlassHttpServer.Listener
     }
 
     @Override
-    public void onRequestReceived(String address) {
+    public void onRequestReceived(String peerLabel) {
         lastRequestTime = System.currentTimeMillis();
+        connectedPeer = peerLabel;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -507,10 +508,12 @@ public class NotifyActivity extends Activity implements GlassHttpServer.Listener
     }
 
     private void updateStatus() {
-        String ip = getWifiIpAddress();
-        statusIp.setText("http://" + ip + ":9876");
-        if (lastRequestTime > 0) {
-            statusConnection.setText("Last request: " + shortTimeFormat.format(new Date(lastRequestTime)));
+        statusIp.setText(getBtAdapterLabel());
+        if (connectedPeer != null) {
+            statusConnection.setText("Linked: " + connectedPeer);
+            statusConnection.setTextColor(0xFF4CAF50);
+        } else if (lastRequestTime > 0) {
+            statusConnection.setText("Last frame: " + shortTimeFormat.format(new Date(lastRequestTime)));
             statusConnection.setTextColor(0xFF4CAF50);
         } else {
             statusConnection.setText("Listening...");
@@ -527,14 +530,13 @@ public class NotifyActivity extends Activity implements GlassHttpServer.Listener
         statusExtras.setVisibility(extras.length() > 0 ? View.VISIBLE : View.GONE);
     }
 
-    private String getWifiIpAddress() {
-        WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        if (wifiManager == null) return "?.?.?.?";
-        WifiInfo wifiInfo = wifiManager.getConnectionInfo();
-        int ip = wifiInfo.getIpAddress();
-        if (ip == 0) return "no wifi";
-        return String.format(Locale.US, "%d.%d.%d.%d",
-                ip & 0xff, (ip >> 8) & 0xff, (ip >> 16) & 0xff, (ip >> 24) & 0xff);
+    private String getBtAdapterLabel() {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) return "No Bluetooth";
+        if (!adapter.isEnabled()) return "Bluetooth off";
+        String name = adapter.getName();
+        if (name == null || name.isEmpty()) name = "Glass";
+        return "BT: " + name;
     }
 
     // --- Input handling ---

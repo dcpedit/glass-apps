@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Background circle -->
+    <path
+        android:fillColor="#FF1A1A1A"
+        android:pathData="M24,2 C36.15,2 46,11.85 46,24 C46,36.15 36.15,46 24,46 C11.85,46 2,36.15 2,24 C2,11.85 11.85,2 24,2 Z" />
+
+    <!-- Thin accent ring -->
+    <path
+        android:fillColor="#FFFFAB40"
+        android:pathData="M24,2 C36.15,2 46,11.85 46,24 C46,36.15 36.15,46 24,46 C11.85,46 2,36.15 2,24 C2,11.85 11.85,2 24,2 Z M24,4 C12.95,4 4,12.95 4,24 C4,35.05 12.95,44 24,44 C35.05,44 44,35.05 44,24 C44,12.95 35.05,4 24,4 Z" />
+
+    <!-- Bell handle stub -->
+    <path
+        android:fillColor="#FFFFAB40"
+        android:pathData="M22,10 L26,10 L26,13 L22,13 Z" />
+
+    <!-- Bell body with flared base -->
+    <path
+        android:fillColor="#FFFFAB40"
+        android:pathData="M24,12 C18,12 14,18 14,24 L14,30 L11,33 L37,33 L34,30 L34,24 C34,18 30,12 24,12 Z" />
+
+    <!-- Bell clapper -->
+    <path
+        android:fillColor="#FFFFAB40"
+        android:pathData="M20,35 L28,35 C28,37.21 26.21,39 24,39 C21.79,39 20,37.21 20,35 Z" />
+
+    <!-- Notification dot -->
+    <path
+        android:fillColor="#FFFFAB40"
+        android:pathData="M35,12 m-3.5,0 a3.5,3.5 0,1 1,7 0 a3.5,3.5 0,1 1,-7 0 Z" />
+
+    <!-- Notification dot inner cutout to read against bell overlap -->
+    <path
+        android:fillColor="#FF1A1A1A"
+        android:pathData="M35,12 m-5.5,0 a5.5,5.5 0,1 1,11 0 a5.5,5.5 0,1 1,-11 0 Z" />
+
+    <!-- Re-draw the dot on top of cutout -->
+    <path
+        android:fillColor="#FFFFAB40"
+        android:pathData="M35,12 m-3.5,0 a3.5,3.5 0,1 1,7 0 a3.5,3.5 0,1 1,-7 0 Z" />
+</vector>

@@ -1,5 +1,6 @@
-package com.glassnotify;
+package com.glassbridge;
 
+import android.content.Context;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -19,41 +20,45 @@ import java.nio.charset.Charset;
  *   POST /notify   { "app", "title", "text", "time" }
  *   POST /location { "lat", "lon", "alt", "acc", "time" }
  *
- * Each request is short, fire-and-forget, and uses Connection: close.
+ * On receipt the request payload is queued for the BT writer (BridgeService).
+ * If Glass isn't reachable the queued frame waits; HTTP still responds 200.
+ *
+ * Wire-compatible with the original glass-notify HTTP API so existing senders
+ * point at the phone IP and keep working.
  */
-public class GlassHttpServer {
+public class HttpServer {
 
     public interface Listener {
-        void onNotificationReceived(NotificationData notification);
-        void onLocationReceived(double lat, double lon, double alt, float accuracy, long time);
-        void onRequestReceived(String clientAddress);
+        void onNotificationForwarded(NotificationData data);
+        void onLocationForwarded(LocationData data);
     }
 
-    private static final String TAG = "GlassHttpServer";
+    private static final String TAG = "GlassBridgeHttp";
     private static final int PORT = 9876;
     private static final int MAX_BODY_BYTES = 65536;
     private static final int SOCKET_TIMEOUT_MS = 10000;
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
+    private final Context appCtx;
     private final Listener listener;
     private ServerSocket serverSocket;
     private volatile boolean running;
 
-    public GlassHttpServer(Listener listener) {
+    public HttpServer(Context appCtx, Listener listener) {
+        this.appCtx = appCtx.getApplicationContext();
         this.listener = listener;
     }
 
     public void start() {
         running = true;
-        new Thread(this::acceptLoop, "GlassHttpServer").start();
+        new Thread(this::acceptLoop, "GlassBridgeHttp").start();
     }
 
     public void stop() {
         running = false;
         try {
             if (serverSocket != null) serverSocket.close();
-        } catch (IOException ignored) {
-        }
+        } catch (IOException ignored) {}
     }
 
     private void acceptLoop() {
@@ -61,10 +66,9 @@ public class GlassHttpServer {
             try {
                 serverSocket = new ServerSocket(PORT);
                 serverSocket.setReuseAddress(true);
-
                 while (running) {
                     final Socket client = serverSocket.accept();
-                    new Thread(() -> handleClient(client), "GlassHttp-" + client.getPort()).start();
+                    new Thread(() -> handleClient(client), "GlassBridgeHttp-" + client.getPort()).start();
                 }
             } catch (IOException e) {
                 if (running) {
@@ -74,8 +78,7 @@ public class GlassHttpServer {
             } finally {
                 try {
                     if (serverSocket != null) serverSocket.close();
-                } catch (IOException ignored) {
-                }
+                } catch (IOException ignored) {}
             }
         }
     }
@@ -83,9 +86,6 @@ public class GlassHttpServer {
     private void handleClient(Socket client) {
         try {
             client.setSoTimeout(SOCKET_TIMEOUT_MS);
-            String addr = client.getInetAddress().getHostAddress();
-            listener.onRequestReceived(addr);
-
             InputStream in = client.getInputStream();
             OutputStream out = client.getOutputStream();
 
@@ -106,10 +106,8 @@ public class GlassHttpServer {
                 String name = headerLine.substring(0, colon).trim().toLowerCase();
                 String value = headerLine.substring(colon + 1).trim();
                 if (name.equals("content-length")) {
-                    try {
-                        contentLength = Integer.parseInt(value);
-                    } catch (NumberFormatException ignored) {
-                    }
+                    try { contentLength = Integer.parseInt(value); }
+                    catch (NumberFormatException ignored) {}
                 }
             }
 
@@ -135,10 +133,10 @@ public class GlassHttpServer {
             String json = new String(body, UTF8);
             try {
                 if ("/notify".equals(pathOnly)) {
-                    handleNotify(json);
+                    forwardNotify(json);
                     writeResponse(out, 200, "OK", "{\"ok\":true}");
                 } else if ("/location".equals(pathOnly)) {
-                    handleLocation(json);
+                    forwardLocation(json);
                     writeResponse(out, 200, "OK", "{\"ok\":true}");
                 } else {
                     writeResponse(out, 404, "Not Found", "{\"error\":\"unknown endpoint\"}");
@@ -148,7 +146,6 @@ public class GlassHttpServer {
                 writeResponse(out, 400, "Bad Request", "{\"error\":\"invalid payload\"}");
             }
         } catch (EOFException ignored) {
-            // Client closed early
         } catch (IOException e) {
             Log.d(TAG, "Client I/O error: " + e.getMessage());
         } finally {
@@ -156,24 +153,27 @@ public class GlassHttpServer {
         }
     }
 
-    private void handleNotify(String json) throws Exception {
+    private void forwardNotify(String json) throws Exception {
         JSONObject obj = new JSONObject(json);
         NotificationData n = new NotificationData(
                 obj.optString("app", ""),
                 obj.optString("title", ""),
                 obj.optString("text", ""),
                 obj.optLong("time", System.currentTimeMillis()));
-        listener.onNotificationReceived(n);
+        BridgeService.enqueue(appCtx, n.toJson());
+        if (listener != null) listener.onNotificationForwarded(n);
     }
 
-    private void handleLocation(String json) throws Exception {
+    private void forwardLocation(String json) throws Exception {
         JSONObject obj = new JSONObject(json);
-        listener.onLocationReceived(
+        LocationData l = new LocationData(
                 obj.getDouble("lat"),
                 obj.getDouble("lon"),
                 obj.optDouble("alt", 0),
                 (float) obj.optDouble("acc", 0),
                 obj.optLong("time", System.currentTimeMillis()));
+        BridgeService.enqueue(appCtx, l.toJson());
+        if (listener != null) listener.onLocationForwarded(l);
     }
 
     private static String readLine(InputStream in) throws IOException {
@@ -183,7 +183,6 @@ public class GlassHttpServer {
         while ((b = in.read()) != -1) {
             if (prev == '\r' && b == '\n') {
                 byte[] arr = buf.toByteArray();
-                // Drop trailing \r
                 return new String(arr, 0, arr.length - 1, UTF8);
             }
             buf.write(b);
