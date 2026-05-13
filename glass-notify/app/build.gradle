@@ -29,4 +29,5 @@ android {
 }
 
 dependencies {
+    compileOnly files('libs/gdk-stub.jar')
 }

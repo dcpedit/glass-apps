@@ -1,14 +1,11 @@
 package com.glassnotify;
 
 import android.app.Activity;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.bluetooth.BluetoothAdapter;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
+import android.content.IntentFilter;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.PowerManager;
@@ -20,42 +17,31 @@ import android.view.ViewGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.FileReader;
-import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 
-public class NotifyActivity extends Activity implements GlassBtServer.Listener {
+public class NotifyActivity extends Activity {
 
-    private static final int MAX_HISTORY = 50;
     private static final long SCREEN_ON_DURATION_MS = 8000;
     private static final long PAGE_ANIM_DURATION_MS = 160;
     private static final float PAGE_SLIDE_FRACTION = 0.30f;
-    private static final String CHANNEL_ID = "glass_notify_main";
-    private static final String HISTORY_FILE = "history.json";
     private static final int COLOR_UNREAD = 0xFFFFAB40;
     private static final int COLOR_READ = 0xFF666666;
     private static final int COLOR_TITLE_LIST = 0xFFFFAB40;
     private static final int COLOR_TITLE_DETAIL = 0xFFFFFFFF;
     private static final int SUMMARY_BODY_MAX_LINES = 4;
-    private static final String EXTRA_APP = "n_app";
-    private static final String EXTRA_TITLE = "n_title";
-    private static final String EXTRA_TEXT = "n_text";
-    private static final String EXTRA_TIME = "n_time";
+    public static final String EXTRA_APP = "n_app";
+    public static final String EXTRA_TITLE = "n_title";
+    public static final String EXTRA_TEXT = "n_text";
+    public static final String EXTRA_TIME = "n_time";
+    public static final String EXTRA_CARD_TAG = "n_card_tag";
 
-    private GlassBtServer server;
-    private MockGPS mockGPS;
     private PowerManager.WakeLock wakeLock;
     private Handler handler;
-    private boolean gpsActive;
 
     private View notificationView;
     private TextView textApp;
@@ -75,21 +61,19 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
     private TextView statusIp;
     private TextView statusConnection;
     private TextView statusExtras;
-    private String connectedPeer;
 
-    private final List<NotificationData> history = new ArrayList<>();
+    private List<NotificationData> history = new ArrayList<>();
     private int currentIndex = 0;
     private boolean detailMode = false;
     private boolean isResumed = false;
     private boolean pageAnimating = false;
     private boolean confirmingClear = false;
     private boolean confirmYesHighlighted = false;
-    private static final float DETAIL_ANCHOR_Y = 1000f;
+    private boolean detailFromCardTap = false;
     private float detailDownX;
     private float detailDownY;
     private long detailDownTime;
-    private boolean detailDispatching = false;
-    private long lastRequestTime = 0;
+    private int detailScrollStart = 0;
     private final SimpleDateFormat timeFormat =
             new SimpleDateFormat("h:mm a · MMM d", Locale.US);
     private final SimpleDateFormat shortTimeFormat =
@@ -102,6 +86,18 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
         @Override
         public void run() {
             if (wakeLock.isHeld()) wakeLock.release();
+        }
+    };
+
+    private final BroadcastReceiver serviceReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context ctx, Intent intent) {
+            String action = intent.getAction();
+            if (BtServerService.ACTION_HISTORY_CHANGED.equals(action)) {
+                onHistoryChanged();
+            } else if (BtServerService.ACTION_STATUS_CHANGED.equals(action)) {
+                updateStatus();
+            }
         }
     };
 
@@ -137,16 +133,11 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
                 PowerManager.FULL_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
                 "glassnotify:screen");
 
-        mockGPS = new MockGPS(this);
-        mockGPS.start();
+        // Make sure the background service is alive — it owns the BT acceptor,
+        // the notification history and the time-sync handler.
+        startService(new Intent(this, BtServerService.class));
 
-        server = new GlassBtServer(this);
-        server.start();
-
-        startService(new Intent(this, TiltToWakeService.class));
-
-        ensureNotificationChannel();
-        loadHistory();
+        refreshHistorySnapshot();
         renderCurrent();
         updateStatus();
         handleNotificationIntent(getIntent());
@@ -156,13 +147,44 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
     protected void onResume() {
         super.onResume();
         isResumed = true;
-        markIndexRead(currentIndex);
+        IntentFilter f = new IntentFilter();
+        f.addAction(BtServerService.ACTION_HISTORY_CHANGED);
+        f.addAction(BtServerService.ACTION_STATUS_CHANGED);
+        registerReceiver(serviceReceiver, f);
+        refreshHistorySnapshot();
+        renderCurrent();
+        updateStatus();
+        if (currentIndex >= 0) markIndexRead(currentIndex);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         isResumed = false;
+        try { unregisterReceiver(serviceReceiver); }
+        catch (IllegalArgumentException ignored) {}
+    }
+
+    private void refreshHistorySnapshot() {
+        history = BtServerService.snapshotHistory();
+    }
+
+    private void onHistoryChanged() {
+        refreshHistorySnapshot();
+        if (detailMode) {
+            // Don't yank the user out of detail mode mid-read.
+            updateStatus();
+            return;
+        }
+        if (confirmingClear) exitClearConfirmImmediate();
+        if (isResumed) {
+            currentIndex = 0;
+            renderCurrent();
+            markIndexRead(0);
+        } else {
+            updateStatus();
+        }
+        wakeScreen();
     }
 
     @Override
@@ -177,28 +199,36 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
         if (confirmingClear) exitClearConfirmImmediate();
         if (detailMode) exitDetailMode();
         long time = intent.getLongExtra(EXTRA_TIME, System.currentTimeMillis());
-        NotificationData target;
-        synchronized (history) {
-            currentIndex = 0;
-            target = null;
-            for (int i = 0; i < history.size(); i++) {
-                if (history.get(i).time == time) {
-                    currentIndex = i;
-                    target = history.get(i);
-                    break;
-                }
+        refreshHistorySnapshot();
+        NotificationData target = null;
+        currentIndex = 0;
+        for (int i = 0; i < history.size(); i++) {
+            if (history.get(i).time == time) {
+                currentIndex = i;
+                target = history.get(i);
+                break;
             }
-            if (target == null) {
-                target = new NotificationData(
-                        intent.getStringExtra(EXTRA_APP),
-                        intent.getStringExtra(EXTRA_TITLE),
-                        intent.getStringExtra(EXTRA_TEXT),
-                        time);
-            }
+        }
+        if (target == null) {
+            target = new NotificationData(
+                    intent.getStringExtra(EXTRA_APP),
+                    intent.getStringExtra(EXTRA_TITLE),
+                    intent.getStringExtra(EXTRA_TEXT),
+                    time);
         }
         showNotification(target);
         markIndexRead(currentIndex);
         wakeScreen();
+        detailFromCardTap = true;
+        enterDetailModeImmediate(target);
+
+        String cardTag = intent.getStringExtra(EXTRA_CARD_TAG);
+        if (cardTag != null) {
+            Intent unpub = new Intent(this, CardPublisherService.class);
+            unpub.setAction(CardPublisherService.ACTION_UNPUBLISH);
+            unpub.putExtra(CardPublisherService.EXTRA_TAG, cardTag);
+            startService(unpub);
+        }
     }
 
     @Override
@@ -206,63 +236,9 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
         super.onDestroy();
         handler.removeCallbacks(dimScreen);
         if (wakeLock.isHeld()) wakeLock.release();
-        server.stop();
-        mockGPS.stop();
-        stopService(new Intent(this, TiltToWakeService.class));
-    }
-
-    // --- NotificationServer.Listener ---
-
-    @Override
-    public void onNotificationReceived(final NotificationData notification) {
-        synchronized (history) {
-            history.add(0, notification);
-            while (history.size() > MAX_HISTORY) {
-                history.remove(history.size() - 1);
-            }
-        }
-        saveHistory();
-
-        postSystemNotification(notification);
-
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                currentIndex = 0;
-                if (confirmingClear) exitClearConfirmImmediate();
-                if (detailMode) exitDetailMode();
-                renderCurrent();
-                if (isResumed) markIndexRead(0);
-                else updateStatus();
-                wakeScreen();
-            }
-        });
-    }
-
-    @Override
-    public void onLocationReceived(double lat, double lon, double alt, float accuracy, long time) {
-        mockGPS.publish(lat, lon, alt, accuracy, time);
-        if (!gpsActive) {
-            gpsActive = true;
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    updateStatus();
-                }
-            });
-        }
-    }
-
-    @Override
-    public void onRequestReceived(String peerLabel) {
-        lastRequestTime = System.currentTimeMillis();
-        connectedPeer = peerLabel;
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                updateStatus();
-            }
-        });
+        // Do NOT stop BtServerService here — it owns the persistent BT link and
+        // must survive the activity going away. The user can stop it via the
+        // app launcher / system kill if they really want to.
     }
 
     // --- UI ---
@@ -278,6 +254,7 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
         textTitle.setText(n.title);
         textTitle.setTextColor(COLOR_TITLE_LIST);
         textBody.setText(n.text);
+        timeFormat.setTimeZone(TimeZone.getDefault());
         textTime.setText(n.time > 0 ? timeFormat.format(new Date(n.time)) : "");
     }
 
@@ -296,10 +273,7 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
         notificationView.setVisibility(View.GONE);
         statusView.setVisibility(View.GONE);
         clearView.setVisibility(View.VISIBLE);
-        int count;
-        synchronized (history) {
-            count = history.size();
-        }
+        int count = history.size();
         clearMessage.setText(count == 1
                 ? "Tap to clear 1 notification"
                 : "Tap to clear " + count + " notifications");
@@ -314,17 +288,13 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
             showClearScreen();
             return;
         }
-        NotificationData n;
-        synchronized (history) {
-            if (history.isEmpty()) {
-                showEmptyState();
-                return;
-            }
-            if (currentIndex < 0) currentIndex = 0;
-            if (currentIndex >= history.size()) currentIndex = history.size() - 1;
-            n = history.get(currentIndex);
+        if (history.isEmpty()) {
+            showEmptyState();
+            return;
         }
-        showNotification(n);
+        if (currentIndex < 0) currentIndex = 0;
+        if (currentIndex >= history.size()) currentIndex = history.size() - 1;
+        showNotification(history.get(currentIndex));
     }
 
     private void showStatusScreen() {
@@ -335,170 +305,32 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
     }
 
     private void clearAllHistory() {
-        synchronized (history) {
-            history.clear();
-        }
+        BtServerService.clearAllHistory(this);
+        // The broadcast will refresh our snapshot and re-render, but kick the
+        // UI immediately too so the action feels instant.
+        refreshHistorySnapshot();
         currentIndex = 0;
-        saveHistory();
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm != null) nm.cancelAll();
         renderCurrent();
         updateStatus();
         wakeScreen();
     }
 
     private void markIndexRead(int i) {
-        boolean changed = false;
-        synchronized (history) {
-            if (i < 0 || i >= history.size()) return;
-            NotificationData n = history.get(i);
-            if (!n.read) {
-                n.read = true;
-                changed = true;
-            }
+        if (i < 0 || i >= history.size()) return;
+        NotificationData n = history.get(i);
+        if (n.read) return;
+        // Mark in service (canonical store + persistence + broadcast). The
+        // snapshot we hold also gets flipped so this paint cycle reflects it.
+        BtServerService.markIndexRead(i);
+        n.read = true;
+        if (currentIndex >= 0 && currentIndex < history.size()) {
+            textApp.setTextColor(COLOR_READ);
         }
-        if (changed) {
-            saveHistory();
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    if (currentIndex >= 0 && currentIndex < historySize()) {
-                        textApp.setTextColor(COLOR_READ);
-                    }
-                    updateStatus();
-                }
-            });
-        }
+        updateStatus();
     }
 
     private int historySize() {
-        synchronized (history) {
-            return history.size();
-        }
-    }
-
-    private int unreadCount() {
-        int count = 0;
-        synchronized (history) {
-            for (NotificationData n : history) {
-                if (!n.read) count++;
-            }
-        }
-        return count;
-    }
-
-    private File historyFile() {
-        return new File(getFilesDir(), HISTORY_FILE);
-    }
-
-    private void loadHistory() {
-        File f = historyFile();
-        if (!f.exists()) return;
-        StringBuilder sb = new StringBuilder();
-        try (FileReader r = new FileReader(f)) {
-            char[] buf = new char[4096];
-            int n;
-            while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
-        } catch (IOException e) {
-            return;
-        }
-        try {
-            JSONArray arr = new JSONArray(sb.toString());
-            synchronized (history) {
-                history.clear();
-                for (int i = 0; i < arr.length() && history.size() < MAX_HISTORY; i++) {
-                    JSONObject o = arr.getJSONObject(i);
-                    NotificationData nd = new NotificationData(
-                            o.optString("app", ""),
-                            o.optString("title", ""),
-                            o.optString("text", ""),
-                            o.optLong("time", 0));
-                    nd.read = o.optBoolean("read", false);
-                    history.add(nd);
-                }
-            }
-        } catch (Exception e) {
-            // corrupt file — ignore and start fresh
-        }
-    }
-
-    private void saveHistory() {
-        JSONArray arr = new JSONArray();
-        synchronized (history) {
-            for (NotificationData n : history) {
-                JSONObject o = new JSONObject();
-                try {
-                    o.put("app", n.app);
-                    o.put("title", n.title);
-                    o.put("text", n.text);
-                    o.put("time", n.time);
-                    o.put("read", n.read);
-                } catch (Exception ignored) {
-                }
-                arr.put(o);
-            }
-        }
-        File f = historyFile();
-        File tmp = new File(f.getParentFile(), HISTORY_FILE + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(arr.toString().getBytes("UTF-8"));
-        } catch (IOException e) {
-            return;
-        }
-        if (!tmp.renameTo(f)) {
-            tmp.delete();
-        }
-    }
-
-    private void ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm == null) return;
-        NotificationChannel ch = new NotificationChannel(
-                CHANNEL_ID, "Notifications", NotificationManager.IMPORTANCE_HIGH);
-        ch.setDescription("Forwarded notifications from connected clients");
-        nm.createNotificationChannel(ch);
-    }
-
-    private void postSystemNotification(NotificationData n) {
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm == null) return;
-
-        int id = (int) (n.time & 0x7FFFFFFF);
-
-        Intent open = new Intent(this, NotifyActivity.class);
-        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        open.putExtra(EXTRA_APP, n.app);
-        open.putExtra(EXTRA_TITLE, n.title);
-        open.putExtra(EXTRA_TEXT, n.text);
-        open.putExtra(EXTRA_TIME, n.time);
-
-        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            piFlags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-        PendingIntent pi = PendingIntent.getActivity(this, id, open, piFlags);
-
-        String header = n.app.isEmpty() ? "Notify" : n.app;
-        if (!n.title.isEmpty()) header = header + " · " + n.title;
-
-        Notification.Builder b;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            b = new Notification.Builder(this, CHANNEL_ID);
-        } else {
-            b = new Notification.Builder(this);
-            b.setPriority(Notification.PRIORITY_HIGH);
-            b.setDefaults(Notification.DEFAULT_ALL);
-        }
-        b.setSmallIcon(R.drawable.ic_launcher)
-                .setContentTitle(header)
-                .setContentText(n.text)
-                .setStyle(new Notification.BigTextStyle().bigText(n.text))
-                .setAutoCancel(true)
-                .setWhen(n.time)
-                .setContentIntent(pi);
-
-        nm.notify(id, b.build());
+        return history.size();
     }
 
     private void wakeScreen() {
@@ -509,19 +341,22 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
 
     private void updateStatus() {
         statusIp.setText(getBtAdapterLabel());
-        if (connectedPeer != null) {
-            statusConnection.setText("Linked: " + connectedPeer);
+        String peer = BtServerService.connectedPeer();
+        long lastReq = BtServerService.lastRequestTime();
+        if (peer != null) {
+            statusConnection.setText("Linked: " + peer);
             statusConnection.setTextColor(0xFF4CAF50);
-        } else if (lastRequestTime > 0) {
-            statusConnection.setText("Last frame: " + shortTimeFormat.format(new Date(lastRequestTime)));
+        } else if (lastReq > 0) {
+            shortTimeFormat.setTimeZone(TimeZone.getDefault());
+            statusConnection.setText("Last frame: " + shortTimeFormat.format(new Date(lastReq)));
             statusConnection.setTextColor(0xFF4CAF50);
         } else {
             statusConnection.setText("Listening...");
             statusConnection.setTextColor(0xFFFFAB40);
         }
         StringBuilder extras = new StringBuilder();
-        if (gpsActive) extras.append("GPS");
-        int unread = unreadCount();
+        if (BtServerService.gpsActive()) extras.append("GPS");
+        int unread = BtServerService.unreadCount();
         if (unread > 0) {
             if (extras.length() > 0) extras.append(" · ");
             extras.append(unread).append(" unread");
@@ -609,14 +444,19 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
                 detailDownX = event.getX();
                 detailDownY = event.getY();
                 detailDownTime = event.getDownTime();
-                detailDispatching = true;
-                forwardToScroll(MotionEvent.ACTION_DOWN, event);
+                detailScrollStart = bodyScroll.getScrollY();
                 return true;
-            case MotionEvent.ACTION_MOVE:
-                if (detailDispatching) {
-                    forwardToScroll(MotionEvent.ACTION_MOVE, event);
-                }
+            case MotionEvent.ACTION_MOVE: {
+                float dx = event.getX() - detailDownX;
+                // Forward swipe (dx > 0) reveals more body. scrollY grows as
+                // content moves up under the viewport.
+                int target = detailScrollStart + (int) dx;
+                if (target < 0) target = 0;
+                int max = maxBodyScroll();
+                if (target > max) target = max;
+                bodyScroll.scrollTo(0, target);
                 return true;
+            }
             case MotionEvent.ACTION_UP: {
                 float dx = event.getX() - detailDownX;
                 float dy = event.getY() - detailDownY;
@@ -624,48 +464,30 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
                 boolean smallMove = Math.abs(dx) < 50 && Math.abs(dy) < 50;
                 boolean verticalSwipe = Math.abs(dy) > 100 && Math.abs(dy) > Math.abs(dx);
                 if (smallMove && dt < 800) {
-                    cancelDetailDispatch(event);
                     exitDetailModeAnimated();
                     return true;
                 }
                 if (verticalSwipe) {
-                    cancelDetailDispatch(event);
                     exitDetailModeAnimated();
                     return true;
                 }
                 if (dt > 800 && smallMove) {
-                    cancelDetailDispatch(event);
                     exitDetailModeAnimated();
                     return true;
                 }
-                forwardToScroll(MotionEvent.ACTION_UP, event);
-                detailDispatching = false;
+                // Horizontal swipe already applied during MOVE; nothing more to do.
                 return true;
             }
             case MotionEvent.ACTION_CANCEL:
-                cancelDetailDispatch(event);
                 return true;
         }
         return super.dispatchTouchEvent(event);
     }
 
-    private void forwardToScroll(int action, MotionEvent source) {
-        float syntheticY = DETAIL_ANCHOR_Y + (source.getX() - detailDownX);
-        MotionEvent fake = MotionEvent.obtain(
-                detailDownTime,
-                source.getEventTime(),
-                action,
-                source.getX(),
-                syntheticY,
-                source.getMetaState());
-        bodyScroll.dispatchTouchEvent(fake);
-        fake.recycle();
-    }
-
-    private void cancelDetailDispatch(MotionEvent source) {
-        if (!detailDispatching) return;
-        forwardToScroll(MotionEvent.ACTION_CANCEL, source);
-        detailDispatching = false;
+    private int maxBodyScroll() {
+        if (bodyScroll.getChildCount() == 0) return 0;
+        View child = bodyScroll.getChildAt(0);
+        return Math.max(0, child.getHeight() - bodyScroll.getHeight());
     }
 
     private View visiblePageView() {
@@ -677,7 +499,7 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
     private void stepHistory(final int delta) {
         if (pageAnimating) return;
         final int newIndex;
-        synchronized (history) {
+        {
             int next = currentIndex + delta;
             if (next < -2) next = -2;
             if (history.isEmpty()) {
@@ -775,13 +597,19 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
         detailClose.setScaleY(1f);
     }
 
+    private void enterDetailModeImmediate(NotificationData n) {
+        if (detailMode || n == null) return;
+        cancelDetailAnims();
+        pageAnimating = false;
+        detailMode = true;
+        applyDetailLayout(n);
+    }
+
     private void enterDetailMode() {
         if (detailMode || pageAnimating) return;
-        final NotificationData n;
-        synchronized (history) {
-            if (currentIndex < 0 || currentIndex >= history.size()) return;
-            n = history.get(currentIndex);
-        }
+        detailFromCardTap = false;
+        if (currentIndex < 0 || currentIndex >= history.size()) return;
+        final NotificationData n = history.get(currentIndex);
         detailMode = true;
         pageAnimating = true;
         notificationView.animate()
@@ -833,13 +661,10 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
         cancelDetailAnims();
         pageAnimating = false;
         detailMode = false;
+        detailFromCardTap = false;
         applyListLayout();
-        NotificationData n;
-        synchronized (history) {
-            if (currentIndex < 0 || currentIndex >= history.size()) return;
-            n = history.get(currentIndex);
-        }
-        showNotification(n);
+        if (currentIndex < 0 || currentIndex >= history.size()) return;
+        showNotification(history.get(currentIndex));
         wakeScreen();
     }
 
@@ -847,18 +672,24 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
         if (!detailMode) {
             return;
         }
+        if (detailFromCardTap) {
+            // User came from a timeline card tap; swipe should return to timeline,
+            // not surface an unrelated summary in this activity.
+            detailFromCardTap = false;
+            detailMode = false;
+            applyListLayout();
+            moveTaskToBack(true);
+            return;
+        }
         if (pageAnimating) {
             exitDetailMode();
             return;
         }
-        final NotificationData n;
-        synchronized (history) {
-            if (currentIndex < 0 || currentIndex >= history.size()) {
-                exitDetailMode();
-                return;
-            }
-            n = history.get(currentIndex);
+        if (currentIndex < 0 || currentIndex >= history.size()) {
+            exitDetailMode();
+            return;
         }
+        final NotificationData n = history.get(currentIndex);
         pageAnimating = true;
         detailDivider.setPivotX(0f);
         detailDivider.animate()
@@ -911,10 +742,7 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
 
     private void enterClearConfirm() {
         if (confirmingClear || pageAnimating) return;
-        int count;
-        synchronized (history) {
-            count = history.size();
-        }
+        int count = history.size();
         if (count == 0) return;
 
         confirmingClear = true;
@@ -1003,10 +831,7 @@ public class NotifyActivity extends Activity implements GlassBtServer.Listener {
 
                         if (beforeShow != null) beforeShow.run();
 
-                        int hist;
-                        synchronized (history) {
-                            hist = history.size();
-                        }
+                        int hist = history.size();
                         final View target;
                         if (hist == 0) {
                             target = notificationView;

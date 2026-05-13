@@ -17,9 +17,12 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
+import org.json.JSONObject;
+
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.TimeZone;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -56,6 +59,7 @@ public class BridgeService extends Service {
     public static final String ACTION_STOP = "com.glassbridge.STOP";
     public static final String ACTION_SEND = "com.glassbridge.SEND";
     public static final String ACTION_RECONNECT = "com.glassbridge.RECONNECT";
+    public static final String ACTION_TIME_SYNC = "com.glassbridge.TIME_SYNC";
     public static final String EXTRA_JSON = "json";
 
     private static final String TAG = "BridgeService";
@@ -65,6 +69,8 @@ public class BridgeService extends Service {
     private static final long BACKOFF_MIN_MS = 1000;
     private static final long BACKOFF_MAX_MS = 30_000;
     private static final long QUEUE_TAKE_TIMEOUT_MS = 5000;
+    private static final long TIME_PUSH_INTERVAL_MS = 60L * 60L * 1000L;
+    private static final int MAX_QUEUE_SIZE = 50;
 
     private static volatile BridgeService sInstance;
 
@@ -78,13 +84,20 @@ public class BridgeService extends Service {
 
     /**
      * Queue a JSON frame for delivery to Glass. Starts the service if needed.
-     * Safe to call from any thread, including when the service isn't running.
+     * Frames buffer across BT dropouts so that real-world short disconnects
+     * (phone screen off, Glass briefly out of range) don't lose notifications.
+     * The queue is bounded — see MAX_QUEUE_SIZE.
      */
     public static void enqueue(Context ctx, String json) {
         Intent i = new Intent(ctx, BridgeService.class);
         i.setAction(ACTION_SEND);
         i.putExtra(EXTRA_JSON, json);
         startService(ctx, i);
+    }
+
+    /** Alias kept for callers that want to express "always send" intent (e.g. user-initiated test). */
+    public static void enqueueForce(Context ctx, String json) {
+        enqueue(ctx, json);
     }
 
     public static void start(Context ctx) {
@@ -102,6 +115,17 @@ public class BridgeService extends Service {
     public static void reconnect(Context ctx) {
         Intent i = new Intent(ctx, BridgeService.class);
         i.setAction(ACTION_RECONNECT);
+        startService(ctx, i);
+    }
+
+    /**
+     * Queue an immediate time-sync frame. If currently linked, the writer ships it
+     * on the next loop iteration; otherwise it rides along with the auto-push on
+     * the next connect.
+     */
+    public static void pushTimeSync(Context ctx) {
+        Intent i = new Intent(ctx, BridgeService.class);
+        i.setAction(ACTION_TIME_SYNC);
         startService(ctx, i);
     }
 
@@ -144,12 +168,23 @@ public class BridgeService extends Service {
 
             case ACTION_SEND:
                 String json = intent.getStringExtra(EXTRA_JSON);
-                if (json != null) mQueue.offer(json);
+                if (json != null) {
+                    // Bound the queue so a long dropout doesn't accumulate
+                    // hundreds of items. Newest-wins eviction.
+                    while (mQueue.size() >= MAX_QUEUE_SIZE) mQueue.poll();
+                    mQueue.offer(json);
+                }
                 ensureWriter();
                 return START_STICKY;
 
             case ACTION_RECONNECT:
                 kickReconnect();
+                ensureWriter();
+                return START_STICKY;
+
+            case ACTION_TIME_SYNC:
+                while (mQueue.size() >= MAX_QUEUE_SIZE) mQueue.poll();
+                mQueue.offer(buildTimeFrame());
                 ensureWriter();
                 return START_STICKY;
 
@@ -242,7 +277,9 @@ public class BridgeService extends Service {
             DataOutputStream out = null;
             DataInputStream in = null;
             try {
-                adapter.cancelDiscovery();
+                // cancelDiscovery() requires BLUETOOTH_SCAN on API 31+, which we
+                // don't request (this app never starts discovery). Best-effort.
+                try { adapter.cancelDiscovery(); } catch (SecurityException ignored) {}
                 socket = device.createRfcommSocketToServiceRecord(Wire.SERVICE_UUID);
                 socket.connect();
                 mSocket = socket;
@@ -255,13 +292,28 @@ public class BridgeService extends Service {
 
                 backoffMs = BACKOFF_MIN_MS;
 
+                Wire.writeFrame(out, buildTimeFrame());
+                long lastTimePushMs = System.currentTimeMillis();
+
                 while (mRunning) {
                     String json = mQueue.poll(QUEUE_TAKE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    if (json == null) continue;
-                    Wire.writeFrame(out, json);
+                    if (json != null) Wire.writeFrame(out, json);
+                    if (System.currentTimeMillis() - lastTimePushMs > TIME_PUSH_INTERVAL_MS) {
+                        Wire.writeFrame(out, buildTimeFrame());
+                        lastTimePushMs = System.currentTimeMillis();
+                    }
                 }
             } catch (SecurityException e) {
-                setState(STATE_NO_PERMISSION, e.getMessage());
+                // Only label this as a permission issue if the permission we
+                // actually require (BLUETOOTH_CONNECT) is missing. Other
+                // SecurityExceptions are transient/unexpected — surface the
+                // real message instead of misleading the user.
+                if (!hasConnectPermission()) {
+                    setState(STATE_NO_PERMISSION, "Grant Bluetooth permission in app settings");
+                } else {
+                    Log.w(TAG, "Unexpected SecurityException", e);
+                    setState(STATE_DISCONNECTED, "Bluetooth error: " + e.getMessage());
+                }
             } catch (IOException e) {
                 Log.d(TAG, "Socket I/O: " + e.getMessage());
                 setState(STATE_DISCONNECTED, e.getMessage());
@@ -281,6 +333,16 @@ public class BridgeService extends Service {
         }
 
         setState(STATE_STOPPED, null);
+    }
+
+    private static String buildTimeFrame() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", Wire.TYPE_TIME);
+            o.put("millis", System.currentTimeMillis());
+            o.put("tz", TimeZone.getDefault().getID());
+        } catch (Exception ignored) {}
+        return o.toString();
     }
 
     private void startReader(final DataInputStream in) {
@@ -314,8 +376,14 @@ public class BridgeService extends Service {
     }
 
     private void setState(String state, String detail) {
-        if (!state.equals(mState)) {
+        boolean changed = !state.equals(mState);
+        if (changed) {
             mState = state;
+            if (detail != null && !detail.isEmpty()) {
+                Log.i(TAG, "state -> " + state + " (" + detail + ")");
+            } else {
+                Log.i(TAG, "state -> " + state);
+            }
         }
         broadcast(state, detail);
     }

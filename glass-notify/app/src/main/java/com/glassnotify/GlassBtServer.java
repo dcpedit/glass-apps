@@ -31,6 +31,8 @@ public class GlassBtServer {
         void onLocationReceived(double lat, double lon, double alt, float accuracy, long time);
         /** Fires once a phone connects (or each new connection). String is the peer label. */
         void onRequestReceived(String peerLabel);
+        /** Phone-pushed time sync. `tz` may be null/empty if the phone didn't send one. */
+        void onTimeReceived(long millis, String tz);
     }
 
     private static final String TAG = "GlassBtServer";
@@ -148,6 +150,10 @@ public class GlassBtServer {
                         obj.optDouble("alt", 0),
                         (float) obj.optDouble("acc", 0),
                         obj.optLong("time", System.currentTimeMillis()));
+            } else if (Wire.TYPE_TIME.equals(type)) {
+                listener.onTimeReceived(
+                        obj.optLong("millis", System.currentTimeMillis()),
+                        obj.optString("tz", null));
             } else {
                 Log.d(TAG, "ignoring unknown frame type: " + type);
             }

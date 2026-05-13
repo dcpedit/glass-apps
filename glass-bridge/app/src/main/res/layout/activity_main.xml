@@ -51,21 +51,43 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:layout_marginBottom="20dp">
+            android:orientation="horizontal">
 
             <Button
                 android:id="@+id/btn_toggle_bridge"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Start link" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="20dp">
 
             <Button
                 android:id="@+id/btn_open_bt_settings"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:text="BT settings"
+                android:layout_weight="1"
+                android:text="BT settings" />
+
+            <Button
+                android:id="@+id/btn_open_notif_access"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Notif access"
+                android:layout_marginLeft="6dp" />
+
+            <Button
+                android:id="@+id/btn_open_battery_settings"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Battery"
                 android:layout_marginLeft="6dp" />
         </LinearLayout>
 
@@ -177,7 +199,14 @@
             android:id="@+id/btn_test"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Send Test Notification"
+            android:text="Send Test Notification" />
+
+        <Button
+            android:id="@+id/btn_push_time"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Push time sync"
+            android:layout_marginTop="6dp"
             android:layout_marginBottom="20dp" />
 
         <!-- Status -->

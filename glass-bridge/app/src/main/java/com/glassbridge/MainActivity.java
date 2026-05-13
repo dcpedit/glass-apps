@@ -13,9 +13,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -51,10 +53,13 @@ public class MainActivity extends Activity {
     private Button btnPickDevice;
     private Button btnToggleBridge;
     private Button btnOpenBtSettings;
+    private Button btnOpenNotifAccess;
+    private Button btnOpenBatterySettings;
     private TextView textPhoneIp;
     private EditText editInterval;
     private Button btnToggleGps;
     private Button btnTest;
+    private Button btnPushTime;
     private TextView textStatus;
     private ScrollView logScroll;
     private LinearLayout logList;
@@ -77,10 +82,13 @@ public class MainActivity extends Activity {
         btnPickDevice = (Button) findViewById(R.id.btn_pick_device);
         btnToggleBridge = (Button) findViewById(R.id.btn_toggle_bridge);
         btnOpenBtSettings = (Button) findViewById(R.id.btn_open_bt_settings);
+        btnOpenNotifAccess = (Button) findViewById(R.id.btn_open_notif_access);
+        btnOpenBatterySettings = (Button) findViewById(R.id.btn_open_battery_settings);
         textPhoneIp = (TextView) findViewById(R.id.text_phone_ip);
         editInterval = (EditText) findViewById(R.id.edit_interval);
         btnToggleGps = (Button) findViewById(R.id.btn_toggle_gps);
         btnTest = (Button) findViewById(R.id.btn_test);
+        btnPushTime = (Button) findViewById(R.id.btn_push_time);
         textStatus = (TextView) findViewById(R.id.text_status);
         logScroll = (ScrollView) findViewById(R.id.log_scroll);
         logList = (LinearLayout) findViewById(R.id.log_list);
@@ -96,11 +104,24 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
             }
         });
+        btnOpenNotifAccess.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                openNotificationAccessSettings();
+            }
+        });
+        btnOpenBatterySettings.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                openBatterySettings();
+            }
+        });
         btnToggleGps.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleGps(); }
         });
         btnTest.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { sendTestNotification(); }
+        });
+        btnPushTime.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pushTimeSync(); }
         });
 
         editInterval.setText(String.valueOf(Prefs.gpsIntervalMinutes(this)));
@@ -136,6 +157,7 @@ public class MainActivity extends Activity {
         refreshPhoneIp();
         renderStatus(BridgeService.currentState(), null);
         maybePromptNotificationAccess();
+        maybePromptBatteryWhitelist();
     }
 
     @Override
@@ -277,8 +299,25 @@ public class MainActivity extends Activity {
                 "Test",
                 "Hello from " + Build.MODEL + " at " + DateFormat.format("h:mm:ss a", new Date()),
                 System.currentTimeMillis());
-        BridgeService.enqueue(this, test.toJson());
-        appendLog("Queued test notification");
+        BridgeService.enqueueForce(this, test.toJson());
+        appendLog("Sent test notification");
+    }
+
+    private void pushTimeSync() {
+        String mac = Prefs.glassMac(this);
+        if (mac == null || mac.isEmpty()) {
+            Toast.makeText(this, "Pick a Glass device first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        BridgeService.pushTimeSync(this);
+        boolean linked = BridgeService.STATE_CONNECTED.equals(BridgeService.currentState());
+        if (linked) {
+            appendLog("Pushed time sync to Glass");
+            Toast.makeText(this, "Time sync sent", Toast.LENGTH_SHORT).show();
+        } else {
+            appendLog("Queued time sync (waiting for link)");
+            Toast.makeText(this, "Queued — not currently linked", Toast.LENGTH_SHORT).show();
+        }
     }
 
     // --- Status ---
@@ -415,10 +454,82 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void openNotificationAccessSettings() {
+        Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+        try {
+            startActivity(i);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "Notification access page not available on this device",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
     private boolean isNotificationListenerEnabled() {
         ComponentName cn = new ComponentName(this, NotificationCaptureService.class);
         String enabled = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
         if (enabled == null) return false;
         return enabled.contains(cn.flattenToString());
+    }
+
+    // --- Battery / background-activity whitelist ---
+
+    private boolean isIgnoringBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void maybePromptBatteryWhitelist() {
+        if (isIgnoringBatteryOptimizations()) return;
+        SharedPreferences prefs = Prefs.get(this);
+        if (prefs.getBoolean("battery_prompted", false)) return;
+        prefs.edit().putBoolean("battery_prompted", true).apply();
+
+        new AlertDialog.Builder(this)
+                .setTitle("Background activity")
+                .setMessage("Glass Bridge needs to run in the background to keep the Bluetooth link to Glass alive. Allow it to ignore battery optimization?\n\nOn OnePlus / ColorOS you also need to enable \"Allow background activity\" in App info → Battery — tap the Battery button afterwards.")
+                .setPositiveButton("Open dialog", (d, w) -> requestIgnoreBatteryOptimizations())
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    @SuppressWarnings("BatteryLife")
+    private void requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+        i.setData(Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(i);
+        } catch (android.content.ActivityNotFoundException e) {
+            // Some OEMs hide the direct request screen; fall back to the list.
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (android.content.ActivityNotFoundException e2) {
+                openAppDetails();
+            }
+        }
+    }
+
+    private void openBatterySettings() {
+        if (!isIgnoringBatteryOptimizations()) {
+            // Doze whitelist still missing — fastest path is the system Yes/No dialog.
+            requestIgnoreBatteryOptimizations();
+            appendLog("Also enable \"Allow background activity\" in App info → Battery");
+            return;
+        }
+        // Doze handled; OEM-specific toggles (OnePlus \"Allow background activity\")
+        // live in the per-app settings screen.
+        openAppDetails();
+        appendLog("Find Battery → \"Allow background activity\" / \"Unrestricted\"");
+    }
+
+    private void openAppDetails() {
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        i.setData(Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(i);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "App info screen not available", Toast.LENGTH_LONG).show();
+        }
     }
 }

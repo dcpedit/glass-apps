@@ -16,6 +16,7 @@ import java.util.UUID;
  * Kinds today:
  *   notify   { app, title, text, time }
  *   location { lat, lon, alt, acc, time }
+ *   time     { millis, tz }
  *
  * Future: chat, etc. The "type" discriminator keeps the channel forward-compatible.
  *
@@ -30,6 +31,7 @@ public final class Wire {
 
     public static final String TYPE_NOTIFY = "notify";
     public static final String TYPE_LOCATION = "location";
+    public static final String TYPE_TIME = "time";
 
     public static final int MAX_FRAME_BYTES = 65536;
     public static final Charset UTF8 = Charset.forName("UTF-8");
