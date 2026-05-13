@@ -74,6 +74,17 @@ public class NotifyActivity extends Activity {
     private float detailDownY;
     private long detailDownTime;
     private int detailScrollStart = 0;
+    // Detail-mode gesture direction lock. 0=undecided, 1=horizontal, 2=vertical.
+    // We don't apply text scrolling until direction is committed.
+    private static final int DIR_UNDECIDED = 0;
+    private static final int DIR_HORIZONTAL = 1;
+    private static final int DIR_VERTICAL = 2;
+    private static final float DIR_LOCK_THRESHOLD = 12f;
+    private static final float JITTER_DEADZONE = 1f;
+    private int detailDirection = DIR_UNDECIDED;
+    private float detailLastAppliedX;
+    private final float[] detailMedianBuf = new float[3];
+    private int detailMedianCount = 0;
     private final SimpleDateFormat timeFormat =
             new SimpleDateFormat("h:mm a · MMM d", Locale.US);
     private final SimpleDateFormat shortTimeFormat =
@@ -395,6 +406,19 @@ public class NotifyActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
+        if (processMotionEvent(event)) return true;
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        // Glass touchpad has InputDevice.SOURCE_TOUCHPAD, so its motion events
+        // arrive here, not through dispatchTouchEvent.
+        if (processMotionEvent(event)) return true;
+        return super.onGenericMotionEvent(event);
+    }
+
+    private boolean processMotionEvent(MotionEvent event) {
         if (pageAnimating) return true;
         if (confirmingClear) {
             return handleConfirmTouch(event);
@@ -413,7 +437,14 @@ public class NotifyActivity extends Activity {
                 float dy = event.getY() - touchStartY;
                 long dt = System.currentTimeMillis() - touchStartTime;
 
-                if (Math.abs(dy) > 100 && Math.abs(dy) > Math.abs(dx)) {
+                // Glass touchpad Y span is only ~187 units, so the original
+                // dy>100 threshold required starting near the top edge. Match the
+                // standard Glass UI: lower distance bar + velocity fallback so a
+                // quick flick from anywhere on the pad triggers dismiss.
+                boolean fastVerticalFlick = dt > 0 && Math.abs(dy) > 30
+                        && Math.abs(dy) * 1000f / dt > 600f;
+                if (Math.abs(dy) > Math.abs(dx)
+                        && (Math.abs(dy) > 60 || fastVerticalFlick)) {
                     moveTaskToBack(true);
                     return true;
                 }
@@ -435,7 +466,7 @@ public class NotifyActivity extends Activity {
                 }
                 break;
         }
-        return super.dispatchTouchEvent(event);
+        return false;
     }
 
     private boolean handleDetailTouch(MotionEvent event) {
@@ -445,24 +476,57 @@ public class NotifyActivity extends Activity {
                 detailDownY = event.getY();
                 detailDownTime = event.getDownTime();
                 detailScrollStart = bodyScroll.getScrollY();
+                detailDirection = DIR_UNDECIDED;
+                detailMedianCount = 0;
+                detailLastAppliedX = detailDownX;
                 return true;
             case MotionEvent.ACTION_MOVE: {
-                float dx = event.getX() - detailDownX;
-                // Forward swipe (dx > 0) reveals more body. scrollY grows as
-                // content moves up under the viewport.
-                int target = detailScrollStart + (int) dx;
-                if (target < 0) target = 0;
-                int max = maxBodyScroll();
-                if (target > max) target = max;
-                bodyScroll.scrollTo(0, target);
+                float currentX = detailMedianFilter(event.getX());
+                float dx = currentX - detailDownX;
+                float dy = event.getY() - detailDownY;
+
+                if (detailDirection == DIR_UNDECIDED) {
+                    // Horizontal needs a 1.5x dominance margin so a vertical
+                    // dismiss with slight finger wander doesn't lock as scroll.
+                    if (Math.abs(dx) > DIR_LOCK_THRESHOLD
+                            && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                        detailDirection = DIR_HORIZONTAL;
+                        detailLastAppliedX = currentX;
+                    } else if (Math.abs(dy) > DIR_LOCK_THRESHOLD && Math.abs(dy) > Math.abs(dx)) {
+                        detailDirection = DIR_VERTICAL;
+                    } else {
+                        return true;
+                    }
+                }
+
+                if (detailDirection == DIR_HORIZONTAL
+                        && Math.abs(currentX - detailLastAppliedX) >= JITTER_DEADZONE) {
+                    // Forward swipe (dx > 0) reveals more body. scrollY grows as
+                    // content moves up under the viewport.
+                    int target = detailScrollStart + (int) dx;
+                    if (target < 0) target = 0;
+                    int max = maxBodyScroll();
+                    if (target > max) target = max;
+                    bodyScroll.scrollTo(0, target);
+                    detailLastAppliedX = currentX;
+                }
                 return true;
             }
             case MotionEvent.ACTION_UP: {
                 float dx = event.getX() - detailDownX;
                 float dy = event.getY() - detailDownY;
                 long dt = event.getEventTime() - detailDownTime;
+
+                // Once the gesture committed to horizontal scrolling, lifting
+                // never dismisses — even if the finger ended back near the
+                // start position (which would otherwise look like a tap).
+                if (detailDirection == DIR_HORIZONTAL) {
+                    return true;
+                }
+
                 boolean smallMove = Math.abs(dx) < 50 && Math.abs(dy) < 50;
-                boolean verticalSwipe = Math.abs(dy) > 100 && Math.abs(dy) > Math.abs(dx);
+                boolean fastDownFlick = dt > 0 && dy > 30 && dy * 1000f / dt > 600f;
+                boolean verticalSwipe = dy > Math.abs(dx) && (dy > 60 || fastDownFlick);
                 if (smallMove && dt < 800) {
                     exitDetailModeAnimated();
                     return true;
@@ -481,7 +545,22 @@ public class NotifyActivity extends Activity {
             case MotionEvent.ACTION_CANCEL:
                 return true;
         }
-        return super.dispatchTouchEvent(event);
+        return false;
+    }
+
+    private float detailMedianFilter(float x) {
+        if (detailMedianCount < 3) {
+            detailMedianBuf[detailMedianCount++] = x;
+            return x;
+        }
+        detailMedianBuf[0] = detailMedianBuf[1];
+        detailMedianBuf[1] = detailMedianBuf[2];
+        detailMedianBuf[2] = x;
+        float a = detailMedianBuf[0], b = detailMedianBuf[1], c = detailMedianBuf[2];
+        if (a > b) { float t = a; a = b; b = t; }
+        if (b > c) { float t = b; b = c; c = t; }
+        if (a > b) { float t = a; a = b; b = t; }
+        return b;
     }
 
     private int maxBodyScroll() {
