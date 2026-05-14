@@ -15,20 +15,13 @@
         android:paddingRight="24dp">
 
         <TextView
-            android:id="@+id/text_app"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:textColor="@color/text_dim"
-            android:textSize="16sp" />
-
-        <TextView
             android:id="@+id/text_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:textColor="@color/text_primary"
             android:textSize="28sp"
-            android:textStyle="bold"
-            android:layout_marginTop="4dp" />
+            android:textStyle="bold" />
+
 
         <View
             android:id="@+id/detail_divider"

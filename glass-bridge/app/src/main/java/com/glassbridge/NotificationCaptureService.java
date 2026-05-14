@@ -1,6 +1,7 @@
 package com.glassbridge;
 
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.os.Bundle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
@@ -20,6 +21,18 @@ public class NotificationCaptureService extends NotificationListenerService {
 
         if ((notification.flags & Notification.FLAG_ONGOING_EVENT) != 0) return;
         if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+        // Apps set FLAG_LOCAL_ONLY when they explicitly don't want the notification
+        // mirrored to wearables / companion devices. Honor it.
+        if ((notification.flags & Notification.FLAG_LOCAL_ONLY) != 0) return;
+
+        // Silent notifications = channel importance <= IMPORTANCE_LOW (no sound /
+        // vibration / peek). That's what Android groups into the "Silent" tray and
+        // is the right signal to skip mirroring.
+        Ranking ranking = new Ranking();
+        RankingMap rankingMap = getCurrentRanking();
+        if (rankingMap != null && rankingMap.getRanking(sbn.getKey(), ranking)) {
+            if (ranking.getImportance() <= NotificationManager.IMPORTANCE_LOW) return;
+        }
 
         Bundle extras = notification.extras;
         if (extras == null) return;

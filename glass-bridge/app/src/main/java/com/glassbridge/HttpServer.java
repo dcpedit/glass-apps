@@ -19,6 +19,7 @@ import java.nio.charset.Charset;
  * Minimal HTTP/1.1 server. Accepts:
  *   POST /notify   { "app", "title", "text", "time" }
  *   POST /location { "lat", "lon", "alt", "acc", "time" }
+ *   POST /wifi     { "enabled": bool }
  *
  * On receipt the request payload is queued for the BT writer (BridgeService).
  * If Glass isn't reachable the queued frame waits; HTTP still responds 200.
@@ -31,6 +32,7 @@ public class HttpServer {
     public interface Listener {
         void onNotificationForwarded(NotificationData data);
         void onLocationForwarded(LocationData data);
+        void onWifiForwarded(boolean enabled);
     }
 
     private static final String TAG = "GlassBridgeHttp";
@@ -138,6 +140,9 @@ public class HttpServer {
                 } else if ("/location".equals(pathOnly)) {
                     forwardLocation(json);
                     writeResponse(out, 200, "OK", "{\"ok\":true}");
+                } else if ("/wifi".equals(pathOnly)) {
+                    forwardWifi(json);
+                    writeResponse(out, 200, "OK", "{\"ok\":true}");
                 } else {
                     writeResponse(out, 404, "Not Found", "{\"error\":\"unknown endpoint\"}");
                 }
@@ -174,6 +179,16 @@ public class HttpServer {
                 obj.optLong("time", System.currentTimeMillis()));
         BridgeService.enqueue(appCtx, l.toJson());
         if (listener != null) listener.onLocationForwarded(l);
+    }
+
+    private void forwardWifi(String json) throws Exception {
+        JSONObject obj = new JSONObject(json);
+        boolean enabled = obj.optBoolean("enabled", false);
+        JSONObject frame = new JSONObject();
+        frame.put("type", Wire.TYPE_WIFI);
+        frame.put("enabled", enabled);
+        BridgeService.enqueue(appCtx, frame.toString());
+        if (listener != null) listener.onWifiForwarded(enabled);
     }
 
     private static String readLine(InputStream in) throws IOException {

@@ -209,6 +209,46 @@
             android:layout_marginTop="6dp"
             android:layout_marginBottom="20dp" />
 
+        <!-- Glass WiFi radio -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Glass WiFi radio"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Toggles the Glass WiFi radio over the BT link. Off also clears Settings.Global.wifi_scan_always_enabled so wpa_supplicant stops background scans — useful when Glass can't reach a known network and is draining battery."
+            android:textSize="12sp"
+            android:textColor="#FF666666"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="6dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="20dp">
+
+            <Button
+                android:id="@+id/btn_wifi_off"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="WiFi Off"
+                android:layout_marginRight="4dp" />
+
+            <Button
+                android:id="@+id/btn_wifi_on"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="WiFi On"
+                android:layout_marginLeft="4dp" />
+        </LinearLayout>
+
         <!-- Status -->
         <TextView
             android:layout_width="wrap_content"

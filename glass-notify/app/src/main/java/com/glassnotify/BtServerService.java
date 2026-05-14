@@ -5,7 +5,9 @@ import android.app.Notification;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
 import android.os.IBinder;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -118,6 +120,40 @@ public class BtServerService extends Service implements GlassBtServer.Listener {
     }
 
     @Override
+    public void onWifiCommand(boolean enabled) {
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        boolean radioOk = false;
+        if (wm == null) {
+            Log.w(TAG, "onWifiCommand: WifiManager unavailable");
+        } else {
+            try {
+                radioOk = wm.setWifiEnabled(enabled);
+                Log.i(TAG, "onWifiCommand: setWifiEnabled(" + enabled + ") returned " + radioOk);
+            } catch (SecurityException e) {
+                Log.w(TAG, "onWifiCommand: setWifiEnabled denied: " + e.getMessage());
+            }
+        }
+        // Also flip Settings.Global.WIFI_SCAN_ALWAYS_AVAILABLE so wpa_supplicant
+        // doesn't keep scanning while WiFi is "off". Needs WRITE_SETTINGS on KitKat
+        // (despite the "Global" name); granted automatically when this app lives in
+        // /system/priv-app/.
+        try {
+            Settings.Global.putInt(getContentResolver(),
+                    "wifi_scan_always_enabled", enabled ? 1 : 0);
+            Log.i(TAG, "onWifiCommand: wifi_scan_always_enabled = " + (enabled ? 1 : 0));
+        } catch (SecurityException e) {
+            Log.w(TAG, "onWifiCommand: WRITE_SETTINGS denied: " + e.getMessage());
+        }
+
+        String text = radioOk
+                ? "WiFi turned " + (enabled ? "on" : "off")
+                : "WiFi toggle failed";
+        NotificationData confirm = new NotificationData(
+                getPackageName(), "Glass Notify", text, System.currentTimeMillis());
+        onNotificationReceived(confirm);
+    }
+
+    @Override
     public void onTimeReceived(long millis, String tz) {
         AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
@@ -178,6 +214,12 @@ public class BtServerService extends Service implements GlassBtServer.Listener {
             s.history.clear();
         }
         s.saveHistory();
+        // Sweep the timeline too: the in-app "Clear All" used to leave LiveCards
+        // orphaned on the timeline. Use the app context so this works even if
+        // the caller is an activity that's about to be torn down.
+        Intent unpubAll = new Intent(ctx.getApplicationContext(), CardPublisherService.class);
+        unpubAll.setAction(CardPublisherService.ACTION_UNPUBLISH_ALL);
+        ctx.getApplicationContext().startService(unpubAll);
         s.broadcast(ACTION_HISTORY_CHANGED);
     }
 
@@ -206,8 +248,8 @@ public class BtServerService extends Service implements GlassBtServer.Listener {
         i.setAction(CardPublisherService.ACTION_PUBLISH);
         i.putExtra(CardPublisherService.EXTRA_TAG, "glassnotify-" + n.time);
         i.putExtra(CardPublisherService.EXTRA_BODY, body);
-        i.putExtra(CardPublisherService.EXTRA_FOOTNOTE,
-                TextUtils.isEmpty(n.app) ? "Notify" : n.app);
+        // Intentionally no footnote: n.app is the raw source package name
+        // (e.g. "com.google.android.gm") which is ugly to surface to the user.
         shortTimeFormat.setTimeZone(TimeZone.getDefault());
         i.putExtra(CardPublisherService.EXTRA_TIMESTAMP,
                 shortTimeFormat.format(new Date(n.time)));

@@ -24,6 +24,7 @@ public class CardPublisherService extends Service {
 
     public static final String ACTION_PUBLISH = "com.glassnotify.action.PUBLISH";
     public static final String ACTION_UNPUBLISH = "com.glassnotify.action.UNPUBLISH";
+    public static final String ACTION_UNPUBLISH_ALL = "com.glassnotify.action.UNPUBLISH_ALL";
 
     public static final String EXTRA_TAG = "tag";
     public static final String EXTRA_BODY = "body";
@@ -46,9 +47,26 @@ public class CardPublisherService extends Service {
             unpublishTag(intent.getStringExtra(EXTRA_TAG));
             return START_STICKY;
         }
+        if (ACTION_UNPUBLISH_ALL.equals(action)) {
+            unpublishAll();
+            return START_STICKY;
+        }
 
         publish(intent);
         return START_STICKY;
+    }
+
+    private void unpublishAll() {
+        int total = cards.size();
+        for (LiveCard card : cards.values()) {
+            try {
+                if (card.isPublished()) card.unpublish();
+            } catch (Throwable t) {
+                Log.w(TAG, "CardPublisherService: unpublishAll skip failed card", t);
+            }
+        }
+        cards.clear();
+        Log.i(TAG, "CardPublisherService: unpublished all (" + total + ")");
     }
 
     private void publish(Intent intent) {

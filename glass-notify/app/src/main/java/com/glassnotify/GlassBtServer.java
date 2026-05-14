@@ -33,6 +33,8 @@ public class GlassBtServer {
         void onRequestReceived(String peerLabel);
         /** Phone-pushed time sync. `tz` may be null/empty if the phone didn't send one. */
         void onTimeReceived(long millis, String tz);
+        /** Phone-pushed WiFi radio toggle. */
+        void onWifiCommand(boolean enabled);
     }
 
     private static final String TAG = "GlassBtServer";
@@ -154,6 +156,8 @@ public class GlassBtServer {
                 listener.onTimeReceived(
                         obj.optLong("millis", System.currentTimeMillis()),
                         obj.optString("tz", null));
+            } else if (Wire.TYPE_WIFI.equals(type)) {
+                listener.onWifiCommand(obj.optBoolean("enabled", false));
             } else {
                 Log.d(TAG, "ignoring unknown frame type: " + type);
             }

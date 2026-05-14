@@ -44,7 +44,6 @@ public class NotifyActivity extends Activity {
     private Handler handler;
 
     private View notificationView;
-    private TextView textApp;
     private TextView textTitle;
     private TextView textBody;
     private ScrollView bodyScroll;
@@ -79,12 +78,20 @@ public class NotifyActivity extends Activity {
     private static final int DIR_UNDECIDED = 0;
     private static final int DIR_HORIZONTAL = 1;
     private static final int DIR_VERTICAL = 2;
-    private static final float DIR_LOCK_THRESHOLD = 12f;
+    private static final float DIR_LOCK_THRESHOLD = 22f;
     private static final float JITTER_DEADZONE = 1f;
     private int detailDirection = DIR_UNDECIDED;
+    // X position when direction committed to horizontal. Scroll math is anchored
+    // here (not at touch-down) so the dead-zone units before commit don't
+    // produce a jump when scroll engages.
+    private float detailCommitX;
     private float detailLastAppliedX;
     private final float[] detailMedianBuf = new float[3];
     private int detailMedianCount = 0;
+    // List-view direction lock. Tracks whether the gesture exceeded threshold
+    // in either axis during MOVE, so a short-but-decisive swipe is classified
+    // as a swipe at UP even when start-to-end displacement looks tap-sized.
+    private int listDirection = DIR_UNDECIDED;
     private final SimpleDateFormat timeFormat =
             new SimpleDateFormat("h:mm a · MMM d", Locale.US);
     private final SimpleDateFormat shortTimeFormat =
@@ -120,7 +127,6 @@ public class NotifyActivity extends Activity {
         handler = new Handler();
 
         notificationView = findViewById(R.id.notification_view);
-        textApp = (TextView) findViewById(R.id.text_app);
         textTitle = (TextView) findViewById(R.id.text_title);
         textBody = (TextView) findViewById(R.id.text_body);
         bodyScroll = (ScrollView) findViewById(R.id.body_scroll);
@@ -206,7 +212,15 @@ public class NotifyActivity extends Activity {
     }
 
     private void handleNotificationIntent(Intent intent) {
-        if (intent == null || !intent.hasExtra(EXTRA_TIME)) return;
+        if (intent == null || !intent.hasExtra(EXTRA_TIME)) {
+            // Generic re-entry (voice trigger, launcher, etc.). If we previously
+            // left the activity in detail mode from a card-tap session,
+            // detailMode and detailFromCardTap would still be set — making a
+            // subsequent list-view dismiss jump to the timeline instead of to
+            // the list. Reset to list view so the user lands where they expect.
+            if (detailMode) exitDetailMode();
+            return;
+        }
         if (confirmingClear) exitClearConfirmImmediate();
         if (detailMode) exitDetailMode();
         long time = intent.getLongExtra(EXTRA_TIME, System.currentTimeMillis());
@@ -258,12 +272,11 @@ public class NotifyActivity extends Activity {
         clearView.setVisibility(View.GONE);
         statusView.setVisibility(View.GONE);
         notificationView.setVisibility(View.VISIBLE);
-        textApp.setVisibility(View.VISIBLE);
         textTime.setVisibility(View.VISIBLE);
-        textApp.setText(n.app);
-        textApp.setTextColor(n.read ? COLOR_READ : COLOR_UNREAD);
         textTitle.setText(n.title);
-        textTitle.setTextColor(COLOR_TITLE_LIST);
+        // Title colour now carries the read/unread signal (used to live on the
+        // app-name row which has been removed).
+        textTitle.setTextColor(n.read ? COLOR_READ : COLOR_UNREAD);
         textBody.setText(n.text);
         timeFormat.setTimeZone(TimeZone.getDefault());
         textTime.setText(n.time > 0 ? timeFormat.format(new Date(n.time)) : "");
@@ -273,7 +286,6 @@ public class NotifyActivity extends Activity {
         clearView.setVisibility(View.GONE);
         statusView.setVisibility(View.GONE);
         notificationView.setVisibility(View.VISIBLE);
-        textApp.setVisibility(View.GONE);
         textTime.setVisibility(View.GONE);
         textTitle.setText("No notifications");
         textTitle.setTextColor(COLOR_TITLE_LIST);
@@ -334,8 +346,10 @@ public class NotifyActivity extends Activity {
         // snapshot we hold also gets flipped so this paint cycle reflects it.
         BtServerService.markIndexRead(i);
         n.read = true;
-        if (currentIndex >= 0 && currentIndex < history.size()) {
-            textApp.setTextColor(COLOR_READ);
+        if (currentIndex >= 0 && currentIndex < history.size() && !detailMode) {
+            // Only update list-mode tint here. Detail mode uses
+            // COLOR_TITLE_DETAIL and recolors itself on next showNotification.
+            textTitle.setTextColor(COLOR_READ);
         }
         updateStatus();
     }
@@ -431,40 +445,54 @@ public class NotifyActivity extends Activity {
                 touchStartX = event.getX();
                 touchStartY = event.getY();
                 touchStartTime = System.currentTimeMillis();
+                listDirection = DIR_UNDECIDED;
                 break;
+            case MotionEvent.ACTION_MOVE: {
+                // Commit direction the first time motion clearly exceeds the
+                // lock threshold in either axis. Same machinery as detail mode:
+                // horizontal needs a 1.5x dominance margin so a slight sideways
+                // wander on a downward swipe doesn't lock as horizontal.
+                if (listDirection == DIR_UNDECIDED) {
+                    float mdx = event.getX() - touchStartX;
+                    float mdy = event.getY() - touchStartY;
+                    if (Math.abs(mdx) > DIR_LOCK_THRESHOLD
+                            && Math.abs(mdx) > Math.abs(mdy) * 1.5f) {
+                        listDirection = DIR_HORIZONTAL;
+                    } else if (Math.abs(mdy) > DIR_LOCK_THRESHOLD
+                            && Math.abs(mdy) > Math.abs(mdx)) {
+                        listDirection = DIR_VERTICAL;
+                    }
+                }
+                break;
+            }
             case MotionEvent.ACTION_UP:
                 float dx = event.getX() - touchStartX;
                 float dy = event.getY() - touchStartY;
                 long dt = System.currentTimeMillis() - touchStartTime;
 
-                // Glass touchpad Y span is only ~187 units, so the original
-                // dy>100 threshold required starting near the top edge. Match the
-                // standard Glass UI: lower distance bar + velocity fallback so a
-                // quick flick from anywhere on the pad triggers dismiss.
-                boolean fastVerticalFlick = dt > 0 && Math.abs(dy) > 30
-                        && Math.abs(dy) * 1000f / dt > 600f;
-                if (Math.abs(dy) > Math.abs(dx)
-                        && (Math.abs(dy) > 60 || fastVerticalFlick)) {
+                // Direction committed mid-gesture: classify as a swipe even if
+                // start-to-end displacement is now small (e.g., short flick).
+                if (listDirection == DIR_VERTICAL) {
                     moveTaskToBack(true);
                     return true;
                 }
-                if (Math.abs(dx) > 100 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                if (listDirection == DIR_HORIZONTAL) {
                     stepHistory(dx < 0 ? +1 : -1);
                     return true;
                 }
+
+                // No direction committed: gesture stayed inside the lock zone.
+                // Distinguish long-press dismiss from tap-to-open-detail.
                 if (dt > 800) {
                     moveTaskToBack(true);
                     return true;
                 }
-                if (Math.abs(dx) < 50 && Math.abs(dy) < 50) {
-                    if (currentIndex == -1) {
-                        enterClearConfirm();
-                    } else if (currentIndex >= 0 && historySize() > 0) {
-                        enterDetailMode();
-                    }
-                    return true;
+                if (currentIndex == -1) {
+                    enterClearConfirm();
+                } else if (currentIndex >= 0 && historySize() > 0) {
+                    enterDetailMode();
                 }
-                break;
+                return true;
         }
         return false;
     }
@@ -491,6 +519,7 @@ public class NotifyActivity extends Activity {
                     if (Math.abs(dx) > DIR_LOCK_THRESHOLD
                             && Math.abs(dx) > Math.abs(dy) * 1.5f) {
                         detailDirection = DIR_HORIZONTAL;
+                        detailCommitX = currentX;
                         detailLastAppliedX = currentX;
                     } else if (Math.abs(dy) > DIR_LOCK_THRESHOLD && Math.abs(dy) > Math.abs(dx)) {
                         detailDirection = DIR_VERTICAL;
@@ -501,9 +530,9 @@ public class NotifyActivity extends Activity {
 
                 if (detailDirection == DIR_HORIZONTAL
                         && Math.abs(currentX - detailLastAppliedX) >= JITTER_DEADZONE) {
-                    // Forward swipe (dx > 0) reveals more body. scrollY grows as
-                    // content moves up under the viewport.
-                    int target = detailScrollStart + (int) dx;
+                    // Forward swipe (currentX > commitX) reveals more body.
+                    // scrollY grows as content moves up under the viewport.
+                    int target = detailScrollStart + (int) (currentX - detailCommitX);
                     if (target < 0) target = 0;
                     int max = maxBodyScroll();
                     if (target > max) target = max;
@@ -635,7 +664,6 @@ public class NotifyActivity extends Activity {
     }
 
     private void applyDetailLayout(NotificationData n) {
-        textApp.setVisibility(View.GONE);
         detailDivider.setVisibility(View.VISIBLE);
         detailClose.setVisibility(View.VISIBLE);
         textTitle.setTextColor(COLOR_TITLE_DETAIL);
@@ -649,7 +677,6 @@ public class NotifyActivity extends Activity {
     }
 
     private void applyListLayout() {
-        textApp.setVisibility(View.VISIBLE);
         detailDivider.setVisibility(View.GONE);
         detailClose.setVisibility(View.GONE);
         detailClose.setAlpha(1f);

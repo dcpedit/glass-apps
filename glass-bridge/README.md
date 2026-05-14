@@ -9,9 +9,10 @@ the **phone**, so existing LAN senders only need to swap the host.
 
 - Pairs with one Glass device (picked from the bonded list).
 - Captures phone notifications via a `NotificationListenerService` and forwards them over BT.
-- Optionally publishes the phone's last-known location to Glass on a timer (default 60 min).
+- Optionally publishes the phone's last-known location to Glass on a timer. Interval is editable in the UI (default 60 min, minimum 1 min); changes reschedule the alarm on the fly.
 - Pushes the phone's current `millis` + `tz` to Glass on every BT connect, then again hourly while linked. There's also a manual **Push Time** button.
-- Runs an HTTP server on **port 9876** (`/notify`, `/location`) that mirrors the old glass-notify API and forwards each request over BT.
+- Remote-controls the Glass WiFi radio: **WiFi On** / **WiFi Off** buttons send a `wifi` frame over BT. Off also clears `Settings.Global.wifi_scan_always_enabled` so `wpa_supplicant` stops background scans — useful when Glass can't reach a known network and is draining battery.
+- Runs an HTTP server on **port 9876** (`/notify`, `/location`, `/wifi`) that mirrors the old glass-notify API and forwards each request over BT.
 - Survives reboots: a `BootReceiver` re-arms the bridge and the GPS alarm if they were on.
 - Foreground service keeps the BT socket alive while the phone sleeps; reconnects with exponential backoff (1s → 30s).
 - Bounded outbound queue (50 entries, newest-wins eviction) so an unattended overnight BT outage can't produce a flood of stale cards on reconnect.
@@ -35,6 +36,7 @@ the **phone**, so existing LAN senders only need to swap the host.
    - (Optional) tap **Start GPS** to forward the phone's location every N minutes.
 4. Hit **Send Test Notification** — you should see it appear on Glass, accompanied by the standard reveal animation and `Sounds.SUCCESS` chime.
 5. (Optional) Hit **Push Time** to manually trigger a clock-sync frame. Useful after the phone's timezone changes or after travelling, instead of waiting for the next hourly auto-push.
+6. (Optional) Hit **WiFi Off** / **WiFi On** to remotely toggle the Glass WiFi radio over the BT link.
 
 ### Disable battery optimization (OnePlus / OxygenOS / ColorOS)
 
@@ -82,6 +84,11 @@ curl -X POST http://<phone-ip>:9876/notify \
 curl -X POST http://<phone-ip>:9876/location \
   -H "Content-Type: application/json" \
   -d '{"lat":47.6062,"lon":-122.3321,"alt":56.0,"acc":12.5}'
+
+# WiFi radio (Glass-side)
+curl -X POST http://<phone-ip>:9876/wifi \
+  -H "Content-Type: application/json" \
+  -d '{"enabled":false}'
 ```
 
 ## Architecture
@@ -90,7 +97,8 @@ curl -X POST http://<phone-ip>:9876/location \
 NotificationCaptureService ──┐
 HttpServer (port 9876) ──────┤
 MainActivity (Test, Push     │
-   Time, GPS toggle) ────────┤
+   Time, GPS toggle,         │
+   WiFi on/off) ─────────────┤
                              ▼
                        BridgeService (foreground)
                        - LinkedBlockingQueue (cap 50, newest-wins)
@@ -114,7 +122,7 @@ Files:
 - [`NotificationCaptureService`](app/src/main/java/com/glassbridge/NotificationCaptureService.java) — `NotificationListenerService` that mirrors phone notifications. Filters out ongoing + group-summary notifications.
 - [`LocationAlarmReceiver`](app/src/main/java/com/glassbridge/LocationAlarmReceiver.java) — `AlarmManager`-driven periodic GPS push.
 - [`BootReceiver`](app/src/main/java/com/glassbridge/BootReceiver.java) — restores bridge + GPS alarm on boot / app upgrade.
-- [`MainActivity`](app/src/main/java/com/glassbridge/MainActivity.java) — UI: device picker, start/stop, GPS toggle, Test, Push Time, Battery / Notif access / BT settings deep-links, live status, log.
+- [`MainActivity`](app/src/main/java/com/glassbridge/MainActivity.java) — UI: device picker, start/stop, GPS toggle + interval editor, Test, Push Time, WiFi on/off, Battery / Notif access / BT settings deep-links, live status, log.
 
 ## Wire protocol
 
@@ -126,6 +134,7 @@ a `type` field. Current kinds:
 - `notify` — `{ app, title, text, time }`
 - `location` — `{ lat, lon, alt, acc, time }`
 - `time` — `{ millis, tz }`
+- `wifi` — `{ enabled }` — toggle Glass-side WiFi radio
 
 `type` is a string discriminator, so new message kinds drop in without
 breaking older receivers.

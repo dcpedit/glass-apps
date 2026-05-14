@@ -60,6 +60,8 @@ public class MainActivity extends Activity {
     private Button btnToggleGps;
     private Button btnTest;
     private Button btnPushTime;
+    private Button btnWifiOff;
+    private Button btnWifiOn;
     private TextView textStatus;
     private ScrollView logScroll;
     private LinearLayout logList;
@@ -70,6 +72,10 @@ public class MainActivity extends Activity {
             String state = intent.getStringExtra(BridgeService.EXTRA_STATE);
             String detail = intent.getStringExtra(BridgeService.EXTRA_DETAIL);
             renderStatus(state, detail);
+            // The button tracks user intent (KEY_BRIDGE_ACTIVE), not link state — but
+            // the STOP path flips that pref. Refresh on every status broadcast so the
+            // button can't lag behind if the service stops outside this activity.
+            refreshBridgeButton();
         }
     };
 
@@ -89,6 +95,8 @@ public class MainActivity extends Activity {
         btnToggleGps = (Button) findViewById(R.id.btn_toggle_gps);
         btnTest = (Button) findViewById(R.id.btn_test);
         btnPushTime = (Button) findViewById(R.id.btn_push_time);
+        btnWifiOff = (Button) findViewById(R.id.btn_wifi_off);
+        btnWifiOn = (Button) findViewById(R.id.btn_wifi_on);
         textStatus = (TextView) findViewById(R.id.text_status);
         logScroll = (ScrollView) findViewById(R.id.log_scroll);
         logList = (LinearLayout) findViewById(R.id.log_list);
@@ -122,6 +130,12 @@ public class MainActivity extends Activity {
         });
         btnPushTime.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { pushTimeSync(); }
+        });
+        btnWifiOff.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { sendWifiCommand(false); }
+        });
+        btnWifiOn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { sendWifiCommand(true); }
         });
 
         editInterval.setText(String.valueOf(Prefs.gpsIntervalMinutes(this)));
@@ -301,6 +315,32 @@ public class MainActivity extends Activity {
                 System.currentTimeMillis());
         BridgeService.enqueueForce(this, test.toJson());
         appendLog("Sent test notification");
+    }
+
+    private void sendWifiCommand(boolean enabled) {
+        String mac = Prefs.glassMac(this);
+        if (mac == null || mac.isEmpty()) {
+            Toast.makeText(this, "Pick a Glass device first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            JSONObject frame = new JSONObject();
+            frame.put("type", Wire.TYPE_WIFI);
+            frame.put("enabled", enabled);
+            BridgeService.enqueueForce(this, frame.toString());
+        } catch (org.json.JSONException e) {
+            appendLog("Wifi frame build failed: " + e.getMessage());
+            return;
+        }
+        boolean linked = BridgeService.STATE_CONNECTED.equals(BridgeService.currentState());
+        String label = "WiFi " + (enabled ? "on" : "off");
+        if (linked) {
+            appendLog("Sent " + label + " command to Glass");
+            Toast.makeText(this, label + " sent", Toast.LENGTH_SHORT).show();
+        } else {
+            appendLog("Queued " + label + " command (waiting for link)");
+            Toast.makeText(this, "Queued — not currently linked", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void pushTimeSync() {
